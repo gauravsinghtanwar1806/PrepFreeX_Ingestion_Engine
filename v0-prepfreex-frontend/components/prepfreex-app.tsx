@@ -617,6 +617,69 @@ export default function PrepFreeXApp() {
   const [testQuestions, setTestQuestions] = useState<any[]>([]);
   const [testLoading, setTestLoading] = useState(false);
   const [testSelected, setTestSelected] = useState<Record<string, string>>({});
+  const [editingTestUid, setEditingTestUid] = useState<string | null>(null);
+  const [editTestStem, setEditTestStem] = useState('');
+  const [editTestOptions, setEditTestOptions] = useState<string[]>(['', '', '', '']);
+  const [editTestCorrect, setEditTestCorrect] = useState('A');
+  const [editTestSolution, setEditTestSolution] = useState('');
+  const [savingTestEdit, setSavingTestEdit] = useState(false);
+
+  const startEditTest = (q: any) => {
+    setEditingTestUid(q.question_uid);
+    setEditTestStem(q.question_text_latex || '');
+    const opts = Array.isArray(q.options) ? q.options : [];
+    setEditTestOptions([0, 1, 2, 3].map(i => opts[i]?.text || ''));
+    setEditTestCorrect(q.correct_option || (q.numerical_target !== null && q.numerical_target !== undefined ? String(q.numerical_target) : 'A'));
+    setEditTestSolution(q.solution_text_latex || '');
+  };
+
+  const saveEditTest = async (q: any) => {
+    setSavingTestEdit(true);
+    try {
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const isNum = q.question_type === 'NUMERICAL' || q.question_type === 'NUMERICAL_VALUE';
+      const origOpts = Array.isArray(q.options) ? q.options : [];
+      const payload: any = {
+        question_text_latex: editTestStem,
+        solution_text_latex: editTestSolution,
+      };
+      if (isNum) {
+        const parsed = Number(editTestCorrect);
+        if (!Number.isNaN(parsed)) payload.numerical_target = parsed;
+      } else {
+        payload.options = editTestOptions.map((text, idx) => ({
+          key: String.fromCharCode(65 + idx),
+          text,
+          image_s3_key: origOpts[idx]?.image_s3_key ?? null,
+        }));
+        payload.correct_option = editTestCorrect;
+      }
+      const res = await fetch(`${apiBase}/api/v1/staging/database-questions/${encodeURIComponent(q.question_uid)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setTestQuestions(prev => prev.map(item =>
+        item.question_uid === q.question_uid
+          ? {
+              ...item,
+              question_text_latex: payload.question_text_latex,
+              solution_text_latex: payload.solution_text_latex,
+              ...(isNum
+                ? { numerical_target: payload.numerical_target ?? item.numerical_target }
+                : { options: payload.options, correct_option: payload.correct_option }),
+            }
+          : item
+      ));
+      setEditingTestUid(null);
+      setToast('Question updated successfully!');
+    } catch (err: any) {
+      setToast(err?.message || 'Failed to save edit');
+    } finally {
+      setSavingTestEdit(false);
+    }
+  };
 
   useEffect(() => {
     if (view === 'Test') {
@@ -2789,61 +2852,174 @@ export default function PrepFreeXApp() {
             const chosen = testSelected[q.question_uid];
             return (
               <div key={q.question_uid || q.id} className="bg-white p-5 rounded-xl border border-slate-200 space-y-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                    Q{idx + 1} · {q.question_uid}
-                  </span>
-                  <span className="font-semibold px-2 py-0.5 rounded bg-cyan-50 text-cyan-800 border border-cyan-200">
-                    {q.subject}
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200">
-                    {q.chapter_name} ({q.primary_topic_code})
-                  </span>
-                  {q.difficulty_tier && (
-                    <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
-                      {q.difficulty_tier}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                      Q{idx + 1} · {q.question_uid}
                     </span>
-                  )}
-                </div>
-
-                <div className="text-sm text-slate-900 leading-relaxed">
-                  <MathText>{q.question_text_latex}</MathText>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {opts.map((opt: any) => {
-                    const key = opt.key;
-                    const isCorrect = q.correct_option === key;
-                    const isPicked = chosen === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setTestSelected(prev => ({ ...prev, [q.question_uid]: key }))}
-                        className={`text-left p-3 rounded-lg border text-xs flex items-start gap-2.5 cursor-pointer transition-colors ${
-                          isCorrect
-                            ? 'bg-emerald-50/70 border-emerald-300 text-slate-900'
-                            : isPicked
-                            ? 'bg-rose-50 border-rose-300 text-slate-900'
-                            : 'bg-slate-50/60 border-slate-200 hover:bg-slate-100 text-slate-800'
-                        }`}
-                      >
-                        <span className={`font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                          isCorrect ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-700'
-                        }`}>
-                          {key}
-                        </span>
-                        <span className="pt-0.5"><MathText>{opt.text}</MathText></span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {q.solution_text_latex && (
-                  <div className="p-3.5 bg-indigo-50/50 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800">
-                    <div className="font-bold text-indigo-700 uppercase text-[10px] mb-1">Solution</div>
-                    <MathText>{q.solution_text_latex}</MathText>
+                    <span className="font-semibold px-2 py-0.5 rounded bg-cyan-50 text-cyan-800 border border-cyan-200">
+                      {q.subject}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200">
+                      {q.chapter_name} ({q.primary_topic_code})
+                    </span>
+                    {q.difficulty_tier && (
+                      <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                        {q.difficulty_tier}
+                      </span>
+                    )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => editingTestUid === q.question_uid ? setEditingTestUid(null) : startEditTest(q)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer transition-colors ${
+                      editingTestUid === q.question_uid
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {editingTestUid === q.question_uid ? 'Cancel Edit' : 'Edit'}
+                  </button>
+                </div>
+
+                {editingTestUid === q.question_uid ? (
+                  <div className="space-y-3 p-4 bg-slate-50 rounded-xl border border-indigo-200">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-600 uppercase block mb-1">Question Stem (KaTeX)</label>
+                      <textarea
+                        rows={3}
+                        value={editTestStem}
+                        onChange={(e) => setEditTestStem(e.target.value)}
+                        className="w-full font-mono text-xs p-2.5 rounded-lg border border-slate-300 bg-white"
+                      />
+                      {editTestStem && (
+                        <div className="mt-1 p-2.5 bg-white rounded-lg border border-slate-200 text-xs">
+                          <MathText>{editTestStem}</MathText>
+                        </div>
+                      )}
+                    </div>
+
+                    {q.question_type !== 'NUMERICAL' && q.question_type !== 'NUMERICAL_VALUE' ? (
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-600 uppercase block mb-1">Options (Click letter to mark Correct Answer)</label>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {editTestOptions.map((optText, optIdx) => {
+                            const letter = String.fromCharCode(65 + optIdx);
+                            const isKey = editTestCorrect === letter;
+                            return (
+                              <div key={letter} className={`p-2 rounded-lg border bg-white flex items-start gap-2 ${isKey ? 'border-emerald-500 ring-1 ring-emerald-500' : 'border-slate-200'}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditTestCorrect(letter)}
+                                  className={`w-6 h-6 rounded font-bold text-xs shrink-0 cursor-pointer ${isKey ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'}`}
+                                >
+                                  {letter}
+                                </button>
+                                <div className="grow space-y-1">
+                                  <input
+                                    type="text"
+                                    value={optText}
+                                    onChange={(e) => {
+                                      const next = [...editTestOptions];
+                                      next[optIdx] = e.target.value;
+                                      setEditTestOptions(next);
+                                    }}
+                                    className="w-full text-xs p-1 rounded border border-slate-200"
+                                  />
+                                  {optText && <div className="text-xs text-slate-700"><MathText>{optText}</MathText></div>}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-600 uppercase block mb-1">Numerical Target</label>
+                        <input
+                          type="text"
+                          value={editTestCorrect}
+                          onChange={(e) => setEditTestCorrect(e.target.value)}
+                          className="w-40 text-xs p-2 rounded-lg border border-slate-300 font-mono bg-white"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-600 uppercase block mb-1">Solution (KaTeX)</label>
+                      <textarea
+                        rows={4}
+                        value={editTestSolution}
+                        onChange={(e) => setEditTestSolution(e.target.value)}
+                        className="w-full font-mono text-xs p-2.5 rounded-lg border border-slate-300 bg-white"
+                      />
+                      {editTestSolution && (
+                        <div className="mt-1 p-2.5 bg-indigo-50/40 rounded-lg border border-indigo-100 text-xs">
+                          <MathText>{editTestSolution}</MathText>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingTestUid(null)}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingTestEdit}
+                        onClick={() => saveEditTest(q)}
+                        className="px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {savingTestEdit ? 'Saving...' : 'Save Changes'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-sm text-slate-900 leading-relaxed">
+                      <MathText>{q.question_text_latex}</MathText>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {opts.map((opt: any) => {
+                        const key = opt.key;
+                        const isCorrect = q.correct_option === key;
+                        const isPicked = chosen === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setTestSelected(prev => ({ ...prev, [q.question_uid]: key }))}
+                            className={`text-left p-3 rounded-lg border text-xs flex items-start gap-2.5 cursor-pointer transition-colors ${
+                              isCorrect
+                                ? 'bg-emerald-50/70 border-emerald-300 text-slate-900'
+                                : isPicked
+                                ? 'bg-rose-50 border-rose-300 text-slate-900'
+                                : 'bg-slate-50/60 border-slate-200 hover:bg-slate-100 text-slate-800'
+                            }`}
+                          >
+                            <span className={`font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                              isCorrect ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-700'
+                            }`}>
+                              {key}
+                            </span>
+                            <span className="pt-0.5"><MathText>{opt.text}</MathText></span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {q.solution_text_latex && (
+                      <div className="p-3.5 bg-indigo-50/50 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800">
+                        <div className="font-bold text-indigo-700 uppercase text-[10px] mb-1">Solution</div>
+                        <MathText>{q.solution_text_latex}</MathText>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             );

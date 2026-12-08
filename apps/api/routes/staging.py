@@ -801,8 +801,6 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
                       academic_status;
         """, tuple(params))
         row = cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Question not found in database.")
 
         # Also sync edits into verified_questions vault if present
         cur.execute("""
@@ -821,7 +819,10 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
                     ELSE 'HUMAN_CHECK'
                 END,
                 updated_at = NOW()
-            WHERE question_uid = %s;
+            WHERE question_uid = %s
+            RETURNING id, question_uid, subject, unit_code, chapter_name, primary_topic_code,
+                      question_type, question_text_latex, options, correct_option, numerical_target,
+                      solution_text_latex, has_diagram, diagram_s3_key, difficulty_tier, source_pdf;
         """, (
             req.get("question_text_latex"),
             json.dumps(req["options"]) if req.get("options") is not None else None,
@@ -834,6 +835,10 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
             str(req["chapter_name"]).strip() if req.get("chapter_name") is not None else None,
             question_uid
         ))
+        vrow = cur.fetchone()
+        if not row and not vrow:
+            raise HTTPException(status_code=404, detail="Question not found in database.")
+        row = row or vrow
 
     return {
         "status": "SUCCESS",
