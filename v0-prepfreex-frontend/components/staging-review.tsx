@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import katex from 'katex';
+import 'katex/contrib/mhchem';
+import 'katex/contrib/mhchem';
 import canonicalTaxonomy from '../lib/canonical-taxonomy.json';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
@@ -133,14 +135,17 @@ function MathSpan({ text, className = '' }: { text: string; className?: string }
     );
   }
 
-  const parts = text.split(/(\$[^\$]+\$)/g);
+  const parts = text.split(/(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$]+?\$)/g);
   return (
     <span className={`whitespace-pre-wrap ${className}`}>
       {parts.map((part, idx) => {
-        if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
-          const rawMath = part.slice(1, -1);
+        const displayMode = part.startsWith('$$') || part.startsWith('\\[');
+        const legacyInline = part.startsWith('\\(');
+        if (displayMode || legacyInline || (part.startsWith('$') && part.endsWith('$') && part.length > 2)) {
+          const width = displayMode || legacyInline ? 2 : 1;
+          const rawMath = part.slice(width, -width);
           try {
-            const html = katex.renderToString(rawMath, { throwOnError: false, displayMode: false });
+            const html = katex.renderToString(rawMath, { throwOnError: false, displayMode });
             return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} className="inline-katex px-0.5" />;
           } catch (e) {
             return <code key={idx} className="text-violet-600 bg-slate-100 px-1 rounded">{part}</code>;
@@ -1346,7 +1351,7 @@ export function StagingReviewView() {
                         </div>
 
                         {/* OPTIONS / NUMERICAL VALUE EDIT */}
-                        {editStagedType !== 'NUMERICAL' ? (
+                        {editStagedType !== 'NUMERICAL' && editStagedType !== 'NUMERICAL_VALUE' ? (
                           <div className="space-y-2">
                             <label className="text-[11px] font-bold text-slate-600 uppercase block">
                               Options (Click letter to designate Correct Answer):
@@ -1465,6 +1470,18 @@ export function StagingReviewView() {
                           <MathSpan text={q.question_text_latex} />
                         </div>
 
+                        {/* DIAGRAM */}
+                        {q.has_diagram && q.diagram_s3_key && (
+                          <div className="p-2 border border-slate-200 rounded-lg max-w-md bg-white my-2">
+                            <img
+                              src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`}
+                              alt="Question Diagram"
+                              className="max-h-60 mx-auto rounded object-contain"
+                              onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                            />
+                          </div>
+                        )}
+
                         {/* DISCREPANCY QUICK-RESOLVER BANNER */}
                         {hasDiscrepancy && (
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-amber-50/90 border border-amber-200 rounded-lg text-xs my-3 text-amber-900 shadow-2xs">
@@ -1493,7 +1510,7 @@ export function StagingReviewView() {
 
                         {/* OPTIONS DISPLAY (WITH INTERACTIVE TEST MODE & REVEAL BUTTON) OR NUMERICAL DISPLAY */}
                         {(() => {
-                          const isNumerical = q.question_type === 'NUMERICAL' || q.question_type === 'INTEGER' || q.question_type === 'INTEGER_ANSWER' || q.question_type === 'FILL_IN_THE_BLANK';
+                          const isNumerical = q.question_type === 'NUMERICAL' || q.question_type === 'NUMERICAL_VALUE' || q.question_type === 'INTEGER' || q.question_type === 'INTEGER_ANSWER' || q.question_type === 'FILL_IN_THE_BLANK';
                           const validOptions = opts.filter((opt: any) => {
                             const t = typeof opt === 'string' ? opt : (opt?.text || '');
                             return t.trim().length > 0;
