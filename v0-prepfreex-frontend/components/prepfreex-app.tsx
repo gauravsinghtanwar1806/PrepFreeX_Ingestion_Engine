@@ -16,13 +16,14 @@ import { apiClient } from '@/lib/api-client';
 import { getDefaultChapters, getDefaultTopics } from '@/lib/jee-syllabus';
 import { StagingReviewView } from '@/components/staging-review';
 
-type View = 'Dashboard' | 'Assessments' | 'Practice' | 'Image Test' | 'Staging Review' | 'Performance' | 'Test History' | 'Profile';
+type View = 'Dashboard' | 'Assessments' | 'Practice' | 'Image Test' | 'Staging Review' | 'Test' | 'Performance' | 'Test History' | 'Profile';
 const navItems: { name: View; icon: typeof Home }[] = [
   { name: 'Dashboard', icon: Home },
   { name: 'Assessments', icon: Compass },
   { name: 'Practice', icon: Target },
   { name: 'Image Test', icon: ImageIcon },
   { name: 'Staging Review', icon: Layers3 },
+  { name: 'Test', icon: FlaskConical },
   { name: 'Performance', icon: BarChart3 },
   { name: 'Test History', icon: CalendarDays },
   { name: 'Profile', icon: Settings2 },
@@ -609,6 +610,23 @@ export default function PrepFreeXApp() {
       apiClient.getStudentPerformance()
         .then(res => setPerformanceData(res))
         .catch(err => console.warn('Performance fetch error:', err));
+    }
+  }, [view]);
+
+  // Test (ChatGPT Solutions Preview) State & Loader
+  const [testQuestions, setTestQuestions] = useState<any[]>([]);
+  const [testLoading, setTestLoading] = useState(false);
+  const [testSelected, setTestSelected] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (view === 'Test') {
+      setTestLoading(true);
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      fetch(`${apiBase}/api/v1/staging/verified-questions?search=chatgpt_sol_&limit=50`)
+        .then(r => r.json())
+        .then(data => setTestQuestions((data.questions || []).slice().reverse()))
+        .catch(err => console.error('Failed to load Test questions:', err))
+        .finally(() => setTestLoading(false));
     }
   }, [view]);
 
@@ -2745,11 +2763,102 @@ export default function PrepFreeXApp() {
     </>
   );
 
+  const testPage = (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Test — Solutions (ChatGPT Verified Set)</h2>
+          <p className="text-xs text-slate-500">
+            Showing {testQuestions.length} verified questions from <code>public.verified_questions</code> (<code>chatgpt_sol_*</code>)
+          </p>
+        </div>
+      </div>
+
+      {testLoading ? (
+        <div className="p-8 text-center text-sm text-slate-500 bg-white rounded-xl border border-slate-200">
+          Loading Test questions...
+        </div>
+      ) : testQuestions.length === 0 ? (
+        <div className="p-8 text-center text-sm text-slate-500 bg-white rounded-xl border border-slate-200">
+          No questions found.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {testQuestions.map((q, idx) => {
+            const opts = Array.isArray(q.options) ? q.options : [];
+            const chosen = testSelected[q.question_uid];
+            return (
+              <div key={q.question_uid || q.id} className="bg-white p-5 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                    Q{idx + 1} · {q.question_uid}
+                  </span>
+                  <span className="font-semibold px-2 py-0.5 rounded bg-cyan-50 text-cyan-800 border border-cyan-200">
+                    {q.subject}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200">
+                    {q.chapter_name} ({q.primary_topic_code})
+                  </span>
+                  {q.difficulty_tier && (
+                    <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                      {q.difficulty_tier}
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-sm text-slate-900 leading-relaxed">
+                  <MathText>{q.question_text_latex}</MathText>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {opts.map((opt: any) => {
+                    const key = opt.key;
+                    const isCorrect = q.correct_option === key;
+                    const isPicked = chosen === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setTestSelected(prev => ({ ...prev, [q.question_uid]: key }))}
+                        className={`text-left p-3 rounded-lg border text-xs flex items-start gap-2.5 cursor-pointer transition-colors ${
+                          isCorrect
+                            ? 'bg-emerald-50/70 border-emerald-300 text-slate-900'
+                            : isPicked
+                            ? 'bg-rose-50 border-rose-300 text-slate-900'
+                            : 'bg-slate-50/60 border-slate-200 hover:bg-slate-100 text-slate-800'
+                        }`}
+                      >
+                        <span className={`font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                          isCorrect ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-700'
+                        }`}>
+                          {key}
+                        </span>
+                        <span className="pt-0.5"><MathText>{opt.text}</MathText></span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {q.solution_text_latex && (
+                  <div className="p-3.5 bg-indigo-50/50 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800">
+                    <div className="font-bold text-indigo-700 uppercase text-[10px] mb-1">Solution</div>
+                    <MathText>{q.solution_text_latex}</MathText>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   let body: React.ReactNode = dashboard;
   if (view === 'Assessments') body = assessmentsPage;
   if (view === 'Practice') body = practicePage;
   if (view === 'Image Test') body = imageTestPage;
   if (view === 'Staging Review') body = <StagingReviewView />;
+  if (view === 'Test') body = testPage;
   if (view === 'Performance') body = examResults ? resultPage : analyticsPage;
   if (view === 'Test History') body = historyPage;
   if (view === 'Profile') body = profilePage;
