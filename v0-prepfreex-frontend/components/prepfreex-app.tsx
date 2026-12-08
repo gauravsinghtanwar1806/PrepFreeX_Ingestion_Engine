@@ -1073,8 +1073,10 @@ export default function PrepFreeXApp() {
     setIsSubmitting(true);
     try {
       await apiClient.submitAssessment(activeAssessmentId);
-      const results = await apiClient.getAssessmentResults(activeAssessmentId);
-      const review = await apiClient.getAssessmentReview(activeAssessmentId);
+      const [results, review] = await Promise.all([
+        apiClient.getAssessmentResults(activeAssessmentId),
+        apiClient.getAssessmentReview(activeAssessmentId),
+      ]);
 
       setExamResults(results);
       setExamReview(review.review);

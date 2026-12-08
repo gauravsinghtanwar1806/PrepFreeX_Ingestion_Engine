@@ -1180,6 +1180,7 @@ def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)
         incorrect_cnt = 0
         unattempted_cnt = 0
 
+        update_rows = []
         for r in responses:
             q_snap = r["question_snapshot"]
             if isinstance(q_snap, str):
@@ -1246,12 +1247,13 @@ def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)
                     marks = 0.0
 
             total_score += marks
-            cur.execute("""
-                UPDATE public.attempt_responses
-                SET is_correct = %s,
-                    marks_awarded = %s
-                WHERE id = %s;
-            """, (is_correct, marks, r["id"]))
+            update_rows.append((is_correct, marks, r["id"]))
+
+        if update_rows:
+            cur.executemany(
+                "UPDATE public.attempt_responses SET is_correct = %s, marks_awarded = %s WHERE id = %s;",
+                update_rows,
+            )
 
         attempted_cnt = correct_cnt + incorrect_cnt
         accuracy = round((correct_cnt / attempted_cnt * 100), 2) if attempted_cnt > 0 else 0.0
