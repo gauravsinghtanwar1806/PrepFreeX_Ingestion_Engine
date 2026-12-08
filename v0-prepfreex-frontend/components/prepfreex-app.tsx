@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import katex from 'katex';
+import 'katex/contrib/mhchem';
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Award, BarChart3, Bell, BookOpen,
   Bookmark, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
