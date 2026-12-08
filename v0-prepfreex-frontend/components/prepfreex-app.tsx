@@ -685,7 +685,7 @@ export default function PrepFreeXApp() {
     if (view === 'Test') {
       setTestLoading(true);
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-      fetch(`${apiBase}/api/v1/staging/verified-questions?search=chatgpt_sol_&limit=50`)
+      fetch(`${apiBase}/api/v1/staging/verified-questions?search=chem_u06_set1_&limit=50`)
         .then(r => r.json())
         .then(data => setTestQuestions((data.questions || []).slice().reverse()))
         .catch(err => console.error('Failed to load Test questions:', err))
@@ -2830,9 +2830,9 @@ export default function PrepFreeXApp() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Test — Solutions (ChatGPT Verified Set)</h2>
+          <h2 className="text-lg font-bold text-slate-900">Test — Solutions (Verified Set 1)</h2>
           <p className="text-xs text-slate-500">
-            Showing {testQuestions.length} verified questions from <code>public.verified_questions</code> (<code>chatgpt_sol_*</code>)
+            Showing {testQuestions.length} verified questions from <code>public.verified_questions</code> (<code>chem_u06_set1_*</code>)
           </p>
         </div>
       </div>
