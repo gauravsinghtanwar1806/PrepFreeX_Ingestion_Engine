@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from 'react';
 import katex from 'katex';
 import 'katex/contrib/mhchem';
-import 'katex/contrib/mhchem';
 import canonicalTaxonomy from '../lib/canonical-taxonomy.json';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
@@ -139,8 +138,8 @@ function MathSpan({ text, className = '' }: { text: string; className?: string }
   return (
     <span className={`whitespace-pre-wrap ${className}`}>
       {parts.map((part, idx) => {
-        const displayMode = part.startsWith('$$') || part.startsWith('\\[');
-        const legacyInline = part.startsWith('\\(');
+        const displayMode = (part.startsWith('$$') && part.endsWith('$$')) || (part.startsWith('\\[') && part.endsWith('\\]'));
+        const legacyInline = part.startsWith('\\(') && part.endsWith('\\)');
         if (displayMode || legacyInline || (part.startsWith('$') && part.endsWith('$') && part.length > 2)) {
           const width = displayMode || legacyInline ? 2 : 1;
           const rawMath = part.slice(width, -width);
@@ -1674,13 +1673,9 @@ export function StagingReviewView() {
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div>
                               {q.solution_text_latex ? (
-                                <button
-                                  onClick={() => setStagedExpandedSolution(prev => ({ ...prev, [q.id]: !prev[q.id] }))}
-                                  className="flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                                >
-                                  {stagedExpandedSolution[q.id] ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                                  {stagedExpandedSolution[q.id] ? 'Hide Solution' : 'View Solution'}
-                                </button>
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+                                  Solution
+                                </span>
                               ) : (
                                 <span className="text-[11px] text-slate-400">No solution text</span>
                               )}
@@ -1706,7 +1701,7 @@ export function StagingReviewView() {
                             </div>
                           </div>
 
-                          {q.solution_text_latex && stagedExpandedSolution[q.id] && (
+                          {q.solution_text_latex && (
                             <div className="p-4 bg-indigo-50/40 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800 whitespace-pre-wrap">
                               <MathSpan text={q.solution_text_latex} />
                             </div>
