@@ -85,7 +85,11 @@ def get_chapters(subject: Optional[str] = Query(None, description="PHYSICS, CHEM
                 count(DISTINCT q.id) as question_count
             FROM public.chapters c
             LEFT JOIN public.chapter_topics t ON t.chapter_id = c.id AND t.active = TRUE
-            LEFT JOIN public.completed_questions q ON q.unit_code = c.unit_code
+            LEFT JOIN public.completed_questions q
+              ON q.unit_code = c.unit_code
+             AND q.assessment_status = 'ELIGIBLE'
+             AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid)
+             AND (q.has_diagram = false OR q.diagram_s3_key ~ '^question-assets/' OR EXISTS (SELECT 1 FROM public.question_image_links qil WHERE qil.question_id = q.id AND qil.is_active = true))
             WHERE c.is_canonical = TRUE
         """
         params = []
@@ -125,7 +129,11 @@ def get_topics(
                 count(DISTINCT q.id) as question_count
             FROM public.chapter_topics t
             JOIN public.chapters c ON c.id = t.chapter_id AND c.is_canonical = TRUE
-            LEFT JOIN public.completed_questions q ON q.primary_topic_code = t.topic_code
+            LEFT JOIN public.completed_questions q
+              ON q.primary_topic_code = t.topic_code
+             AND q.assessment_status = 'ELIGIBLE'
+             AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid)
+             AND (q.has_diagram = false OR q.diagram_s3_key ~ '^question-assets/' OR EXISTS (SELECT 1 FROM public.question_image_links qil WHERE qil.question_id = q.id AND qil.is_active = true))
             WHERE t.active = TRUE
         """
         params = []

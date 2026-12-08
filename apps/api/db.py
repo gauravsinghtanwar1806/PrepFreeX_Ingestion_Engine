@@ -10,13 +10,31 @@ from engines.shared.config import settings
 
 @contextlib.contextmanager
 def get_db_cursor() -> Generator[psycopg.Cursor, None, None]:
-    """Provides a thread-safe database connection and cursor for API endpoints."""
+    """Provides a thread-safe database connection and cursor for API endpoints with auto-retry."""
     url = settings.database_url
     if not url:
         raise RuntimeError("DATABASE_URL is not configured.")
-    with psycopg.connect(url, row_factory=dict_row) as conn:
-        with conn.cursor() as cur:
-            yield cur
+
+    max_retries = 3
+    for attempt in range(max_retries):
+        try:
+            with psycopg.connect(
+                url,
+                row_factory=dict_row,
+                keepalives=1,
+                keepalives_idle=30,
+                keepalives_interval=10,
+                keepalives_count=5,
+            ) as conn:
+                with conn.cursor() as cur:
+                    yield cur
+            return
+        except psycopg.OperationalError as e:
+            if attempt < max_retries - 1:
+                import time
+                time.sleep(1.5 * (attempt + 1))
+            else:
+                raise
 
 
 def check_db_health() -> dict[str, str | bool]:

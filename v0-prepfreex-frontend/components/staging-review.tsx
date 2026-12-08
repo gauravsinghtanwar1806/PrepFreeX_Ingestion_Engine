@@ -2,18 +2,140 @@
 
 import React, { useState, useEffect } from 'react';
 import katex from 'katex';
+import canonicalTaxonomy from '../lib/canonical-taxonomy.json';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 import { 
   CheckCircle2, XCircle, AlertTriangle, ArrowUpRight, RefreshCw, 
   Layers, FileText, Cpu, Check, X, Eye, ChevronDown, ChevronRight, Zap,
-  Trash2, Search, BookOpen, ChevronLeft, Edit3, Save, RotateCcw, Filter
+  Trash2, Search, BookOpen, ChevronLeft, Edit3, Save, RotateCcw, Filter,
+  Award, ShieldCheck, Sparkles
 } from 'lucide-react';
 
-function MathSpan({ text }: { text: string }) {
+function parseMatchingQuestion(text: string) {
   if (!text) return null;
-  // Simple LaTeX rendering helper
+
+  // Normalize \textbf{LIST-I} and non-breaking hyphens (\u2011) before matching
+  const normText = text
+    .replace(/\\textbf\{([^}]*)\}/gi, '$1')
+    .replace(/\u2011/g, '-');
+
+  // Case 1: Pipe-separated format
+  const pipeMatch = normText.match(/(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I[^\n\|]*)\|\s*(LIST\s*[-–—:]*\s*II[^\n]*)([\s\S]*)/i);
+  if (pipeMatch && pipeMatch.index !== undefined) {
+    const intro = normText.slice(0, pipeMatch.index).trim();
+    const h1 = pipeMatch[1].trim();
+    const h2 = pipeMatch[2].trim();
+    const lines = pipeMatch[3].trim().split('\n');
+    const itemsI: Array<{ label: string; content: string }> = [];
+    const itemsII: Array<{ label: string; content: string }> = [];
+    const outroLines: string[] = [];
+    let isOutro = false;
+    for (const l of lines) {
+      const lStr = l.trim();
+      if (!lStr) continue;
+      if (/Choose the correct/i.test(lStr)) isOutro = true;
+      if (isOutro) {
+        outroLines.push(lStr);
+        continue;
+      }
+      if (lStr.includes('|')) {
+        const parts = lStr.split('|');
+        const m1 = parts[0].trim().match(/\(?([A-E])\)?\.?\s*(.*)/);
+        const m2 = parts[1].trim().match(/\(?([IVXivx0-9]+)\)?\.?\s*(.*)/);
+        if (m1 && m2) {
+          itemsI.push({ label: m1[1].toUpperCase(), content: m1[2].trim() });
+          itemsII.push({ label: m2[1].toUpperCase(), content: m2[2].trim() });
+        }
+      }
+    }
+    if (itemsI.length > 0 && itemsII.length > 0) {
+      return { intro, titleI: h1, titleII: h2, listI: itemsI, listII: itemsII, outro: outroLines.join('\n') };
+    }
+  }
+
+  // Case 2: Stacked List-I and List-II format
+  const pattern = /(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I\b[^\n]*)([\s\S]*?)(LIST\s*[-–—:]*\s*II\b[^\n]*)([\s\S]*)/i;
+  const m = normText.match(pattern);
+  if (!m || m.index === undefined) return null;
+
+  const intro = normText.slice(0, m.index).trim();
+  const listIHeader = m[1].trim();
+  const listIRaw = m[2].trim();
+  const listIIHeader = m[3].trim();
+  const rest = m[4].trim();
+
+  let listIIRaw = rest;
+  let outro = '';
+  const outroMatch = rest.match(/(\n\s*(?:Choose the correct answer|Choose the correct option)[^\n]*)/i);
+  if (outroMatch && outroMatch.index !== undefined) {
+    listIIRaw = rest.slice(0, outroMatch.index).trim();
+    outro = rest.slice(outroMatch.index).trim();
+  }
+
+  const itemsI: Array<{ label: string; content: string }> = [];
+  const regexI = /(?:^|\n)\s*(?:\(?([A-E])\)?\.?)\s+([^\n]+)/g;
+  let matchI;
+  while ((matchI = regexI.exec(listIRaw)) !== null) {
+    itemsI.push({ label: matchI[1].toUpperCase(), content: matchI[2].trim() });
+  }
+
+  const itemsII: Array<{ label: string; content: string }> = [];
+  const regexII = /(?:^|\n)\s*(?:\(?([IVXivx0-9]+)\)?\.?)\s+([^\n]+)/g;
+  let matchII;
+  while ((matchII = regexII.exec(listIIRaw)) !== null) {
+    itemsII.push({ label: matchII[1].toUpperCase(), content: matchII[2].trim() });
+  }
+
+  if (itemsI.length >= 2 && itemsII.length >= 2) {
+    return { intro, titleI: listIHeader, titleII: listIIHeader, listI: itemsI, listII: itemsII, outro };
+  }
+  return null;
+}
+
+function MathSpan({ text, className = '' }: { text: string; className?: string }) {
+  if (!text) return null;
+
+  const match = parseMatchingQuestion(text);
+  if (match) {
+    return (
+      <div className={`my-1 ${className}`}>
+        {match.intro && <div className="font-semibold text-slate-900 mb-2 whitespace-pre-wrap"><MathSpan text={match.intro} /></div>}
+        <div className="my-3 border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
+          <div className="grid grid-cols-2 bg-slate-100/90 text-slate-700 font-bold text-xs uppercase px-4 py-2 border-b border-slate-200 tracking-wide">
+            <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-indigo-500" />{match.titleI}</div>
+            <div className="flex items-center gap-1.5 pl-3 border-l border-slate-200"><span className="w-2 h-2 rounded-full bg-emerald-500" />{match.titleII}</div>
+          </div>
+          <div className="divide-y divide-slate-100 text-sm">
+            {match.listI.map((itemI, idx) => {
+              const itemII = match.listII[idx];
+              return (
+                <div key={idx} className="grid grid-cols-2 px-4 py-2 items-center hover:bg-slate-50/60">
+                  <div className="pr-3 flex items-baseline">
+                    <span className="inline-flex items-center justify-center min-w-[20px] px-1 h-5 rounded font-bold text-xs text-indigo-700 bg-indigo-50 mr-2 shrink-0 border border-indigo-200/60">{itemI.label}</span>
+                    <span className="text-slate-800 font-medium"><MathSpan text={itemI.content} /></span>
+                  </div>
+                  <div className="pl-3 border-l border-slate-200 flex items-baseline">
+                    {itemII && (
+                      <>
+                        <span className="inline-flex items-center justify-center min-w-[20px] px-1 h-5 rounded font-bold text-xs text-emerald-700 bg-emerald-50 mr-2 shrink-0 border border-emerald-200/60">{itemII.label}</span>
+                        <span className="text-slate-800 font-medium"><MathSpan text={itemII.content} /></span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        {match.outro && <div className="text-xs text-slate-600 mt-2 font-medium whitespace-pre-wrap"><MathSpan text={match.outro} /></div>}
+      </div>
+    );
+  }
+
   const parts = text.split(/(\$[^\$]+\$)/g);
   return (
-    <span className="whitespace-pre-wrap">
+    <span className={`whitespace-pre-wrap ${className}`}>
       {parts.map((part, idx) => {
         if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
           const rawMath = part.slice(1, -1);
@@ -33,15 +155,74 @@ function MathSpan({ text }: { text: string }) {
 export function StagingReviewView() {
   const [summary, setSummary] = useState<any>(null);
   const [questions, setQuestions] = useState<any[]>([]);
+  const [reviewer, setReviewer] = useState<'Gaurav' | 'Abhinash'>('Gaurav');
+  useEffect(() => {
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('prepfreex_reviewer') : null;
+    if (saved === 'Gaurav' || saved === 'Abhinash') setReviewer(saved);
+  }, []);
+  const switchReviewer = (who: 'Gaurav' | 'Abhinash') => {
+    setReviewer(who);
+    if (typeof window !== 'undefined') localStorage.setItem('prepfreex_reviewer', who);
+  };
   const [manifest, setManifest] = useState<any[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
-  const [activeTab, setActiveTab] = useState<'questions' | 'manifest' | 'database_test'>('questions');
+  const [stagedSubject, setStagedSubject] = useState<string>('ALL');
+  const [stagedUnit, setStagedUnit] = useState<string>('ALL');
+  const [stagedChapters, setStagedChapters] = useState<Array<{
+    subject: string;
+    unit_code: string;
+    chapter_name: string;
+    staged_count: number;
+    verified_count: number;
+    live_count: number;
+  }>>([]);
+  const [activeTab, setActiveTab] = useState<'questions' | 'manifest' | 'verified_vault'>('questions');
   const [loading, setLoading] = useState<boolean>(true);
   const [promoting, setPromoting] = useState<boolean>(false);
   const [promoteMsg, setPromoteMsg] = useState<string | null>(null);
   const [extracting, setExtracting] = useState<boolean>(false);
   const [extractMsg, setExtractMsg] = useState<string | null>(null);
   const [expandedReasoning, setExpandedReasoning] = useState<Record<number, boolean>>({});
+
+  // Staged Question Inline Editing & Taxonomy Correction State
+  const [editingStagedId, setEditingStagedId] = useState<number | null>(null);
+  const [editStagedSubject, setEditStagedSubject] = useState<string>('Physics');
+  const [editStagedUnit, setEditStagedUnit] = useState<string>('');
+  const [editStagedTopic, setEditStagedTopic] = useState<string>('');
+  const [editStagedStem, setEditStagedStem] = useState<string>('');
+  const [editStagedOptions, setEditStagedOptions] = useState<string[]>(['', '', '', '']);
+  const [editStagedCorrectOption, setEditStagedCorrectOption] = useState<string>('A');
+  const [editStagedSolution, setEditStagedSolution] = useState<string>('');
+  const [editStagedType, setEditStagedType] = useState<string>('SINGLE_CHOICE');
+  const [savingStagedEdit, setSavingStagedEdit] = useState<boolean>(false);
+  const [stagedRevealedAnswers, setStagedRevealedAnswers] = useState<Record<number, boolean>>({});
+  const [showAllStagedAnswers, setShowAllStagedAnswers] = useState<boolean>(true);
+  const [stagedUserAnswers, setStagedUserAnswers] = useState<Record<number, string>>({});
+  const [stagedExpandedSolution, setStagedExpandedSolution] = useState<Record<number, boolean>>({});
+  const [stagedToast, setStagedToast] = useState<string | null>(null);
+
+  // Verified Questions Vault State (100% Blind Test + Human Checked)
+  const [vvQuestions, setVvQuestions] = useState<any[]>([]);
+  const [vvTotal, setVvTotal] = useState<number>(0);
+  const [vvLoading, setVvLoading] = useState<boolean>(false);
+  const [vvSubject, setVvSubject] = useState<string>('ALL');
+  const [vvUnit, setVvUnit] = useState<string>('ALL');
+  const [vvChapters, setVvChapters] = useState<Array<{
+    subject: string;
+    unit_code: string;
+    chapter_name: string;
+    verified_count: number;
+    live_count: number;
+  }>>([]);
+  const [vvMethod, setVvMethod] = useState<string>('ALL');
+  const [vvSearch, setVvSearch] = useState<string>('');
+  const [vvPage, setVvPage] = useState<number>(0);
+  const [vvLimit] = useState<number>(20);
+  const [vvSummary, setVvSummary] = useState<any>(null);
+  const [vvUserAnswers, setVvUserAnswers] = useState<Record<string, string>>({});
+  const [vvExpandedSolution, setVvExpandedSolution] = useState<Record<string, boolean>>({});
+  const [vvRevealedAnswers, setVvRevealedAnswers] = useState<Record<string, boolean>>({});
+  const [vvDeleteMsg, setVvDeleteMsg] = useState<string | null>(null);
 
   // Live Database Test & Prune State
   const [dbQuestions, setDbQuestions] = useState<any[]>([]);
@@ -71,7 +252,7 @@ export function StagingReviewView() {
 
   const fetchDbTaxonomy = async (subject = dbSubject) => {
     try {
-      let url = 'http://127.0.0.1:8000/api/v1/staging/database-taxonomy';
+      let url = `${API_BASE}/api/v1/staging/database-taxonomy`;
       if (subject !== 'ALL') url += `?subject=${encodeURIComponent(subject)}`;
       const res = await fetch(url);
       if (res.ok) {
@@ -93,7 +274,7 @@ export function StagingReviewView() {
   ) => {
     setDbLoading(true);
     try {
-      let url = `http://127.0.0.1:8000/api/v1/staging/database-questions?limit=${dbLimit}&offset=${page * dbLimit}&verified_status=${vStatus}`;
+      let url = `${API_BASE}/api/v1/staging/database-questions?limit=${dbLimit}&offset=${page * dbLimit}&verified_status=${vStatus}`;
       if (subject !== 'ALL') url += `&subject=${encodeURIComponent(subject)}`;
       if (unit !== 'ALL') url += `&unit_code=${encodeURIComponent(unit)}`;
       if (topic !== 'ALL') url += `&topic_code=${encodeURIComponent(topic)}`;
@@ -119,6 +300,48 @@ export function StagingReviewView() {
     }
   };
 
+  const fetchVerifiedChapters = async (subject = vvSubject, method = vvMethod) => {
+    try {
+      let chUrl = `${API_BASE}/api/v1/staging/verified-questions/chapters?`;
+      if (subject !== 'ALL') chUrl += `&subject=${encodeURIComponent(subject)}`;
+      if (method !== 'ALL') chUrl += `&method=${encodeURIComponent(method)}`;
+      const res = await fetch(chUrl);
+      if (res.ok) {
+        const data = await res.json();
+        setVvChapters(data.chapters || []);
+      }
+    } catch (e) {
+      console.error('Failed to load verified chapters:', e);
+    }
+  };
+
+  const fetchVerifiedQuestions = async (page = vvPage, subject = vvSubject, unit = vvUnit, method = vvMethod, search = vvSearch) => {
+    setVvLoading(true);
+    try {
+      let url = `${API_BASE}/api/v1/staging/verified-questions?limit=${vvLimit}&offset=${page * vvLimit}`;
+      if (subject !== 'ALL') url += `&subject=${encodeURIComponent(subject)}`;
+      if (unit !== 'ALL') url += `&unit_code=${encodeURIComponent(unit)}`;
+      if (method !== 'ALL') url += `&method=${encodeURIComponent(method)}`;
+      if (search.trim()) url += `&search=${encodeURIComponent(search.trim())}`;
+
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        setVvQuestions(data.questions || []);
+        setVvTotal(data.total || 0);
+      }
+
+      const sumRes = await fetch(`${API_BASE}/api/v1/staging/verified-questions/summary`);
+      if (sumRes.ok) {
+        setVvSummary(await sumRes.json());
+      }
+    } catch (err) {
+      console.error('Failed to load verified questions:', err);
+    } finally {
+      setVvLoading(false);
+    }
+  };
+
   const handleStartEdit = (q: any) => {
     setEditingUid(q.question_uid);
     setEditStem(q.question_text_latex || '');
@@ -136,9 +359,9 @@ export function StagingReviewView() {
     setSavingEdit(true);
     try {
       const formattedOptions = editOptions.map(t => ({ text: t }));
-      const res = await fetch(`http://127.0.0.1:8000/api/v1/staging/database-questions/${encodeURIComponent(question_uid)}`, {
+      const res = await fetch(`${API_BASE}/api/v1/staging/database-questions/${encodeURIComponent(question_uid)}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Reviewer': reviewer },
         body: JSON.stringify({
           question_text_latex: editStem,
           options: formattedOptions,
@@ -164,9 +387,105 @@ export function StagingReviewView() {
     }
   };
 
+  const handleStartStagedEdit = (q: any) => {
+    setEditingStagedId(q.id);
+    let s = 'Physics';
+    const subjUpper = (q.subject || '').toUpperCase();
+    if (subjUpper.includes('CHEM')) s = 'Chemistry';
+    else if (subjUpper.includes('MATH')) s = 'Mathematics';
+    else if (subjUpper.includes('PHYS')) s = 'Physics';
+
+    setEditStagedSubject(s);
+
+    const availableChapters = (canonicalTaxonomy as any)[s] || [];
+    const matchedCh = availableChapters.find((c: any) => c.unit_code === q.unit_code || c.chapter_name === q.chapter_name);
+    const unitCode = matchedCh ? matchedCh.unit_code : (availableChapters[0]?.unit_code || '');
+    setEditStagedUnit(unitCode);
+
+    const chTopics = (availableChapters.find((c: any) => c.unit_code === unitCode)?.topics) || [];
+    const matchedTop = chTopics.find((t: any) => t.topic_code === q.primary_topic_code);
+    const topicCode = matchedTop ? matchedTop.topic_code : (chTopics[0]?.topic_code || '');
+    setEditStagedTopic(topicCode);
+
+    setEditStagedStem(q.question_text_latex || '');
+
+    const rawOpts = Array.isArray(q.options) ? q.options : (typeof q.options === 'string' ? JSON.parse(q.options || '[]') : []);
+    const optsArray = rawOpts.map((o: any) => typeof o === 'string' ? o : (o.text || ''));
+    while (optsArray.length < 4) optsArray.push('');
+    setEditStagedOptions(optsArray.slice(0, 4));
+
+    const qTypeRaw = q.question_type || 'SINGLE_CHOICE';
+    const isNum = qTypeRaw === 'NUMERICAL' || qTypeRaw === 'INTEGER' || qTypeRaw === 'INTEGER_ANSWER' || qTypeRaw === 'FILL_IN_THE_BLANK' || (q.numerical_target !== null && q.numerical_target !== undefined && (!rawOpts || rawOpts.length === 0));
+    const qType = isNum ? 'NUMERICAL' : 'SINGLE_CHOICE';
+    setEditStagedType(qType);
+    if (qType === 'NUMERICAL') {
+      setEditStagedCorrectOption(
+        q.numerical_target !== null && q.numerical_target !== undefined
+          ? String(q.numerical_target)
+          : (q.correct_option || '')
+      );
+    } else {
+      setEditStagedCorrectOption(q.correct_option || 'A');
+    }
+    setEditStagedSolution(q.solution_text_latex || '');
+  };
+
+  const handleSaveStagedEdit = async (qid: number, autoApprove = false) => {
+    setSavingStagedEdit(true);
+    try {
+      const chapters = (canonicalTaxonomy as any)[editStagedSubject] || [];
+      const selectedChapter = chapters.find((c: any) => c.unit_code === editStagedUnit);
+      const selectedTopic = selectedChapter?.topics?.find((t: any) => t.topic_code === editStagedTopic);
+
+      const isNumerical = editStagedType === 'NUMERICAL';
+      const parsedNum = Number(String(editStagedCorrectOption).trim());
+      const payload = {
+        subject: editStagedSubject.toUpperCase(),
+        unit_code: editStagedUnit,
+        chapter_name: selectedChapter?.chapter_name || editStagedUnit,
+        primary_topic_code: editStagedTopic,
+        topic_name: selectedTopic?.topic_name || '',
+        question_type: editStagedType,
+        question_text_latex: editStagedStem,
+        options: isNumerical
+          ? []
+          : editStagedOptions.map((opt, i) => ({
+              key: String.fromCharCode(65 + i),
+              text: opt,
+              image_s3_key: null
+            })),
+        correct_option: isNumerical ? null : editStagedCorrectOption,
+        numerical_target: isNumerical && !Number.isNaN(parsedNum) ? parsedNum : null,
+        solution_text_latex: editStagedSolution,
+        review_status: autoApprove ? 'APPROVED' : undefined
+      };
+
+      const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-Reviewer': reviewer },
+        body: JSON.stringify(payload)
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        setQuestions(prev => prev.map(q => q.id === qid ? { ...q, ...data.question } : q));
+        setEditingStagedId(null);
+        setStagedToast(`Question #${qid} updated with corrected taxonomy (${payload.subject} · ${payload.chapter_name} · ${payload.primary_topic_code})!`);
+        setTimeout(() => setStagedToast(null), 6000);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(`Failed to save edit: ${err.detail || 'Server error'}`);
+      }
+    } catch (err: any) {
+      alert(`Error updating question: ${err.message || 'Network error'}`);
+    } finally {
+      setSavingStagedEdit(false);
+    }
+  };
+
   const handleVerifyDbQuestion = async (question_uid: string, qid: number) => {
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/v1/staging/database-questions/${encodeURIComponent(question_uid)}/verify`, {
+      const res = await fetch(`${API_BASE}/api/v1/staging/database-questions/${encodeURIComponent(question_uid)}/verify`, {
         method: 'POST'
       });
       if (res.ok) {
@@ -184,9 +503,15 @@ export function StagingReviewView() {
         }));
         setDbDeleteMsg(`Question #${qid} verified and cleared from review queue!`);
         setTimeout(() => setDbDeleteMsg(null), 5000);
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        setDbDeleteMsg(`Verification failed: ${errJson.detail || 'Server error'}`);
+        setTimeout(() => setDbDeleteMsg(null), 5000);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setDbDeleteMsg(`Verification error: ${err?.message || 'Could not connect to backend'}`);
+      setTimeout(() => setDbDeleteMsg(null), 5000);
     }
   };
 
@@ -196,7 +521,7 @@ export function StagingReviewView() {
     }
 
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/v1/staging/database-questions/${encodeURIComponent(question_uid)}`, {
+      const res = await fetch(`${API_BASE}/api/v1/staging/database-questions/${encodeURIComponent(question_uid)}`, {
         method: 'DELETE'
       });
       if (res.ok) {
@@ -213,13 +538,40 @@ export function StagingReviewView() {
     }
   };
 
+  const handleRemoveVerifiedQuestion = async (question_uid: string, qid: number) => {
+    if (!window.confirm(`Are you sure you want to remove Question #${qid} from the 100% Verified Vault?\n\nThis will remove it from the vault and quarantine it from all active assessments.`)) {
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/staging/verified-questions/${encodeURIComponent(question_uid)}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        setVvQuestions(prev => prev.filter(q => q.question_uid !== question_uid));
+        setVvTotal(prev => Math.max(0, prev - 1));
+        setVvDeleteMsg(`Question #${qid} (${question_uid.slice(0, 16)}...) was permanently removed from the Verified Vault and quarantined.`);
+        setTimeout(() => setVvDeleteMsg(null), 6000);
+
+        // Refresh stats
+        const sumRes = await fetch(`${API_BASE}/api/v1/staging/verified-questions/summary`);
+        if (sumRes.ok) setVvSummary(await sumRes.json());
+      } else {
+        alert('Failed to remove question from verified vault.');
+      }
+    } catch (err) {
+      console.error('Failed to remove question:', err);
+      alert('Network error while attempting to remove question.');
+    }
+  };
+
   const handleExtractNext = async (pdfPath?: string) => {
     setExtracting(true);
     setExtractMsg(null);
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/v1/staging/ingest-next', {
+      const res = await fetch(`${API_BASE}/api/v1/staging/ingest-next`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Reviewer': reviewer },
         body: JSON.stringify(pdfPath ? { pdf_path: pdfPath, max_pages: 2 } : { max_pages: 2 })
       });
       if (res.ok) {
@@ -238,21 +590,55 @@ export function StagingReviewView() {
     }
   };
 
+  const fetchStagedChapters = async () => {
+    try {
+      let chUrl = `${API_BASE}/api/v1/staging/chapters?`;
+      if (stagedSubject !== 'ALL') chUrl += `&subject=${encodeURIComponent(stagedSubject)}`;
+      if (filterStatus === 'VERIFIED_ONLY') {
+        chUrl += '&review_status=VERIFIED';
+      } else if (filterStatus !== 'ALL') {
+        chUrl += `&review_status=${encodeURIComponent(filterStatus)}`;
+      }
+      const res = await fetch(chUrl);
+      if (res.ok) {
+        const data = await res.json();
+        setStagedChapters(data.chapters || []);
+      }
+    } catch (e) {
+      console.error('Failed to fetch chapters:', e);
+    }
+  };
+
   const fetchData = async () => {
     setLoading(true);
     try {
-      const sumRes = await fetch('http://127.0.0.1:8000/api/v1/staging/summary');
+      const sumRes = await fetch(`${API_BASE}/api/v1/staging/summary`);
       if (sumRes.ok) setSummary(await sumRes.json());
 
-      let qUrl = 'http://127.0.0.1:8000/api/v1/staging/questions?limit=100';
-      if (filterStatus !== 'ALL') qUrl += `&review_status=${filterStatus}`;
+      const vvSumRes = await fetch(`${API_BASE}/api/v1/staging/verified-questions/summary`);
+      if (vvSumRes.ok) {
+        const vvSumData = await vvSumRes.json();
+        setVvSummary(vvSumData);
+        if (typeof vvSumData.total_verified === 'number') {
+          setVvTotal(vvSumData.total_verified);
+        }
+      }
+
+      let qUrl = `${API_BASE}/api/v1/staging/questions?limit=100`;
+      if (filterStatus === 'VERIFIED_ONLY') {
+        qUrl += '&review_status=VERIFIED';
+      } else if (filterStatus !== 'ALL') {
+        qUrl += `&review_status=${encodeURIComponent(filterStatus)}`;
+      }
+      if (stagedSubject !== 'ALL') qUrl += `&subject=${encodeURIComponent(stagedSubject)}`;
+      if (stagedUnit !== 'ALL') qUrl += `&unit_code=${encodeURIComponent(stagedUnit)}`;
       const qRes = await fetch(qUrl);
       if (qRes.ok) {
         const qData = await qRes.json();
         setQuestions(qData.questions || []);
       }
 
-      const mRes = await fetch('http://127.0.0.1:8000/api/v1/staging/manifest?limit=50');
+      const mRes = await fetch(`${API_BASE}/api/v1/staging/manifest?limit=50`);
       if (mRes.ok) {
         const mData = await mRes.json();
         setManifest(mData.pdfs || []);
@@ -266,20 +652,37 @@ export function StagingReviewView() {
 
   useEffect(() => {
     fetchData();
-  }, [filterStatus]);
+  }, [filterStatus, stagedSubject, stagedUnit]);
 
   useEffect(() => {
-    if (activeTab === 'database_test') {
-      fetchDbTaxonomy(dbSubject);
-      fetchDbQuestions(dbPage, dbSubject, dbUnit, dbTopic, dbSearch, dbVerifiedStatus);
+    fetchStagedChapters();
+  }, [filterStatus, stagedSubject]);
+
+  useEffect(() => {
+    if (activeTab === 'verified_vault') {
+      fetchVerifiedQuestions(vvPage, vvSubject, vvUnit, vvMethod, vvSearch);
     }
-  }, [activeTab, dbPage, dbSubject, dbUnit, dbTopic, dbVerifiedStatus]);
+  }, [activeTab, vvPage, vvSubject, vvUnit, vvMethod]);
+
+  useEffect(() => {
+    if (activeTab === 'verified_vault') {
+      fetchVerifiedChapters(vvSubject, vvMethod);
+    }
+  }, [activeTab, vvSubject, vvMethod]);
 
   const handleApprove = async (qid: number) => {
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/v1/staging/questions/${qid}/approve`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}/approve`, {
+        method: 'POST',
+        headers: { 'X-Reviewer': reviewer },
+      });
+      if (res.status === 409) {
+        const err = await res.json();
+        alert(err.detail || 'Claimed by another reviewer.');
+        return;
+      }
       if (res.ok) {
-        setQuestions(prev => prev.map(q => q.id === qid ? { ...q, review_status: 'APPROVED' } : q));
+        setQuestions(prev => prev.map(q => q.id === qid ? { ...q, review_status: 'APPROVED', reviewed_by: reviewer } : q));
         fetchData();
       }
     } catch (err) {
@@ -289,9 +692,17 @@ export function StagingReviewView() {
 
   const handleReject = async (qid: number) => {
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/v1/staging/questions/${qid}/reject`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}/reject`, {
+        method: 'POST',
+        headers: { 'X-Reviewer': reviewer },
+      });
+      if (res.status === 409) {
+        const err = await res.json();
+        alert(err.detail || 'Claimed by another reviewer.');
+        return;
+      }
       if (res.ok) {
-        setQuestions(prev => prev.map(q => q.id === qid ? { ...q, review_status: 'REJECTED' } : q));
+        setQuestions(prev => prev.map(q => q.id === qid ? { ...q, review_status: 'REJECTED', reviewed_by: reviewer } : q));
         fetchData();
       }
     } catch (err) {
@@ -301,9 +712,9 @@ export function StagingReviewView() {
 
   const handleSelectAnswer = async (qid: number, optLabel: string) => {
     try {
-      const res = await fetch(`http://127.0.0.1:8000/api/v1/staging/questions/${qid}/answer`, {
+      const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}/answer`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Reviewer': reviewer },
         body: JSON.stringify({ correct_option: optLabel, auto_approve: true })
       });
       if (res.ok) {
@@ -326,7 +737,10 @@ export function StagingReviewView() {
     setPromoting(true);
     setPromoteMsg(null);
     try {
-      const res = await fetch('http://127.0.0.1:8000/api/v1/staging/promote', { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/v1/staging/promote`, {
+        method: 'POST',
+        headers: { 'X-Reviewer': reviewer },
+      });
       if (res.ok) {
         const data = await res.json();
         setPromoteMsg(data.message || `Promoted ${data.promoted_count} questions.`);
@@ -360,6 +774,20 @@ export function StagingReviewView() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs font-semibold">
+            <span className="text-slate-500 px-1.5">Reviewer:</span>
+            {(['Gaurav', 'Abhinash'] as const).map(who => (
+              <button
+                key={who}
+                onClick={() => switchReviewer(who)}
+                className={`px-2.5 py-1 rounded-md cursor-pointer transition-all ${
+                  reviewer === who ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                {who}
+              </button>
+            ))}
+          </div>
           <button
             onClick={() => handleExtractNext()}
             disabled={extracting}
@@ -449,7 +877,7 @@ export function StagingReviewView() {
         <button
           onClick={() => setActiveTab('questions')}
           className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
-            activeTab === 'questions' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+            activeTab === 'questions' ? 'border-indigo-600 text-indigo-600 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           Staged Questions ({questions.length})
@@ -457,40 +885,243 @@ export function StagingReviewView() {
         <button
           onClick={() => setActiveTab('manifest')}
           className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer ${
-            activeTab === 'manifest' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+            activeTab === 'manifest' ? 'border-indigo-600 text-indigo-600 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           PDF Ingestion Tracker ({mStats.completed_pdfs || 0} / {mStats.total_pdfs || 0} Completed)
         </button>
         <button
-          onClick={() => { setActiveTab('database_test'); setDbPage(0); fetchDbQuestions(0, dbSubject, dbUnit, dbTopic, dbSearch, dbVerifiedStatus); }}
+          onClick={() => { setActiveTab('verified_vault'); setVvPage(0); fetchVerifiedQuestions(0, vvSubject, vvMethod, vvSearch); }}
           className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors cursor-pointer flex items-center gap-2 ${
-            activeTab === 'database_test' ? 'border-rose-600 text-rose-600 bg-rose-50/40 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
+            activeTab === 'verified_vault' ? 'border-emerald-600 text-emerald-700 bg-emerald-50/50 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          <BookOpen className="h-4 w-4 text-rose-600" />
-          Live Database Test & Prune {dbTotal > 0 ? `(${dbTotal})` : ''}
+          <Award className="h-4 w-4 text-emerald-600" />
+          ✨ 100% Verified Questions Vault ({vvSummary?.total_verified ?? vvTotal})
         </button>
       </div>
 
       {/* TAB CONTENT */}
       {activeTab === 'questions' ? (
         <div className="space-y-4">
-          {/* FILTER BAR */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-            {['ALL', 'APPROVED', 'PENDING_REVIEW', 'REJECTED', 'PROMOTED'].map(st => (
+          {/* TOAST ALERT */}
+          {stagedToast && (
+            <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs font-semibold text-emerald-800 flex items-center justify-between shadow-xs">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>{stagedToast}</span>
+              </div>
+              <button onClick={() => setStagedToast(null)} className="text-emerald-600 hover:text-emerald-900 cursor-pointer">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* SUBJECT & STATUS FILTER CONTROLS */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-3">
+            {/* SUBJECT BUTTONS */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 mr-1 flex items-center gap-1.5">
+                  <Filter className="h-3.5 w-3.5 text-slate-400" />
+                  Subject:
+                </span>
+                
+                {/* ALL BUTTON */}
+                <button
+                  onClick={() => { setStagedSubject('ALL'); setStagedUnit('ALL'); }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    stagedSubject === 'ALL'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+                  }`}
+                >
+                  <span>📚 ALL</span>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${stagedSubject === 'ALL' ? 'bg-slate-700 text-slate-100' : 'bg-white text-slate-600 border border-slate-200'}`}>
+                    {summary?.questions?.total_staged ?? 3468}
+                  </span>
+                </button>
+
+                {/* MATHEMATICS BUTTON */}
+                <button
+                  onClick={() => { setStagedSubject('MATHEMATICS'); setStagedUnit('ALL'); }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    stagedSubject === 'MATHEMATICS'
+                      ? 'bg-amber-600 text-white shadow-xs ring-2 ring-amber-300'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200'
+                  }`}
+                >
+                  <span>📐 MATHEMATICS</span>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${stagedSubject === 'MATHEMATICS' ? 'bg-amber-700 text-white' : 'bg-white text-amber-800 border border-amber-200'}`}>
+                    {summary?.questions?.maths_count ?? 1198}
+                  </span>
+                </button>
+
+                {/* PHYSICS BUTTON */}
+                <button
+                  onClick={() => { setStagedSubject('PHYSICS'); setStagedUnit('ALL'); }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    stagedSubject === 'PHYSICS'
+                      ? 'bg-violet-600 text-white shadow-xs ring-2 ring-violet-300'
+                      : 'bg-violet-50 hover:bg-violet-100 text-violet-900 border border-violet-200'
+                  }`}
+                >
+                  <span>⚛️ PHYSICS</span>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${stagedSubject === 'PHYSICS' ? 'bg-violet-700 text-white' : 'bg-white text-violet-800 border border-violet-200'}`}>
+                    {summary?.questions?.physics_count ?? 930}
+                  </span>
+                </button>
+
+                {/* CHEMISTRY BUTTON */}
+                <button
+                  onClick={() => { setStagedSubject('CHEMISTRY'); setStagedUnit('ALL'); }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    stagedSubject === 'CHEMISTRY'
+                      ? 'bg-teal-600 text-white shadow-xs ring-2 ring-teal-300'
+                      : 'bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200'
+                  }`}
+                >
+                  <span>🧪 CHEMISTRY</span>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${stagedSubject === 'CHEMISTRY' ? 'bg-teal-700 text-white' : 'bg-white text-teal-800 border border-teal-200'}`}>
+                    {summary?.questions?.chemistry_count ?? 1340}
+                  </span>
+                </button>
+              </div>
+
+              <div className="text-xs text-slate-500 font-medium">
+                Showing <strong className="text-slate-800">{questions.length}</strong> questions
+              </div>
+            </div>
+
+            {/* CHAPTER / UNIT SELECTOR ROW */}
+            <div className="pt-2.5 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
+                  <span className="text-slate-500 font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0">
+                    <BookOpen className="h-3.5 w-3.5 text-indigo-500" />
+                    Chapter / Unit:
+                  </span>
+
+                  <div className="relative flex-1 max-w-xl">
+                    <select
+                      value={stagedUnit}
+                      onChange={(e) => setStagedUnit(e.target.value)}
+                      className="w-full bg-white border border-slate-300 hover:border-indigo-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 rounded-lg px-3 py-1.5 text-xs text-slate-800 font-medium transition-all cursor-pointer shadow-2xs appearance-none pr-8"
+                    >
+                      <option value="ALL">
+                        📚 ALL DEFICIT CHAPTERS ({stagedChapters.reduce((acc, c) => acc + (Number(c.staged_count) || 0), 0)} Candidates to Review · {stagedChapters.reduce((acc, c) => acc + (Number(c.verified_count) || 0), 0)} Already Verified)
+                      </option>
+                      {stagedChapters.map((ch) => (
+                        <option key={ch.unit_code} value={ch.unit_code}>
+                          {ch.chapter_name} ({ch.unit_code}) — Verified: {ch.verified_count ?? 0}/20 • {ch.staged_count} new to review
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+
+                  {stagedUnit !== 'ALL' && (
+                    <button
+                      onClick={() => setStagedUnit('ALL')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer border border-slate-200"
+                      title="Clear chapter filter"
+                    >
+                      <X className="h-3.5 w-3.5 text-slate-500" />
+                      Clear Filter
+                    </button>
+                  )}
+                </div>
+
+                {/* Active Chapter Details Pill */}
+                {stagedUnit !== 'ALL' && (() => {
+                  const activeCh = stagedChapters.find(c => c.unit_code === stagedUnit);
+                  if (!activeCh) return null;
+                  return (
+                    <div className="flex items-center gap-2 bg-indigo-50/90 border border-indigo-200 text-indigo-900 px-3 py-1 rounded-lg text-xs shrink-0 shadow-2xs">
+                      <span className="font-bold text-indigo-950 max-w-[220px] truncate" title={activeCh.chapter_name}>
+                        {activeCh.chapter_name}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-200 text-indigo-800 text-[10px] font-mono font-bold">
+                        {activeCh.unit_code}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-bold flex items-center gap-1 shadow-2xs">
+                        🛡️ {activeCh.verified_count ?? 0} verified
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200 text-[11px] font-semibold">
+                        📦 {activeCh.staged_count} staged
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 shadow-2xs">
+                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>
+                        {activeCh.live_count} live in DB
+                      </span>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Quick Top Chapters Chips */}
+              {stagedChapters.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-400 font-semibold text-[10px] uppercase tracking-wider mr-0.5">Top Units:</span>
+                  {stagedChapters.slice(0, 5).map(ch => (
+                    <button
+                      key={ch.unit_code}
+                      onClick={() => setStagedUnit(stagedUnit === ch.unit_code ? 'ALL' : ch.unit_code)}
+                      className={`px-2 py-0.5 rounded-md font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
+                        stagedUnit === ch.unit_code
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/50'
+                      }`}
+                    >
+                      <span className="truncate max-w-[130px]">{ch.chapter_name}</span>
+                      <span className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold ${stagedUnit === ch.unit_code ? 'bg-emerald-700 text-white' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'}`}>
+                        {ch.verified_count ?? 0} verified
+                      </span>
+                      <span className={`px-1 py-0.2 rounded text-[9px] font-mono font-bold ${stagedUnit === ch.unit_code ? 'bg-indigo-800 text-indigo-100' : 'bg-slate-100 text-slate-600'}`}>
+                        {ch.live_count} live
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* STATUS FILTER ROW */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-slate-400 font-semibold mr-1">Review Status:</span>
+                {[
+                  { id: 'ALL', label: 'ALL CANDIDATES' },
+                  { id: 'PENDING_REVIEW', label: '⏳ NEEDS REVIEW' },
+                  { id: 'APPROVED', label: '✓ APPROVED' },
+                  { id: 'REJECTED', label: '✕ REJECTED' },
+                ].map(({ id, label }) => (
+                  <button
+                    key={id}
+                    onClick={() => setFilterStatus(id)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      filterStatus === id 
+                        ? 'bg-indigo-600 text-white shadow-2xs' 
+                        : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
               <button
-                key={st}
-                onClick={() => setFilterStatus(st)}
-                className={`px-3 py-1.5 rounded-full font-medium transition-colors cursor-pointer ${
-                  filterStatus === st 
-                    ? 'bg-indigo-600 text-white' 
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                onClick={() => setShowAllStagedAnswers(prev => !prev)}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-md font-semibold border transition-colors cursor-pointer ${
+                  showAllStagedAnswers
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {st.replace('_', ' ')}
+                <Eye className="h-3.5 w-3.5" />
+                {showAllStagedAnswers ? 'Answer Keys Visible' : 'Answer Keys Hidden'}
               </button>
-            ))}
+            </div>
           </div>
 
           {/* QUESTIONS LIST */}
@@ -511,196 +1142,558 @@ export function StagingReviewView() {
                 const isApproved = q.review_status === 'APPROVED';
                 const isRejected = q.review_status === 'REJECTED';
                 const isPromoted = q.review_status === 'PROMOTED';
+                const isEditingThis = editingStagedId === q.id;
+
+                const sUpper = (q.subject || '').toUpperCase();
+                const isChem = sUpper.includes('CHEM');
+                const isPhys = sUpper.includes('PHYS');
+                const isMath = sUpper.includes('MATH');
+
+                const subjectBadgeClass = isChem 
+                  ? 'bg-cyan-50 text-cyan-800 border-cyan-200' 
+                  : isPhys 
+                  ? 'bg-violet-50 text-violet-800 border-violet-200' 
+                  : isMath 
+                  ? 'bg-amber-50 text-amber-900 border-amber-200' 
+                  : 'bg-indigo-50 text-indigo-700 border-indigo-200';
 
                 return (
                   <div key={q.id} className="bg-white rounded-xl border border-slate-200 shadow-2xs p-5 transition-all hover:border-slate-300">
+                    {/* CARD HEADER */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 mb-3">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
-                          #{q.id} ({q.staging_uid})
+                          #{q.id}
                         </span>
-                        <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 font-semibold rounded">
-                          {q.subject}
+                        <span className={`px-2 py-0.5 font-bold uppercase rounded border ${subjectBadgeClass}`}>
+                          {q.subject || 'UNASSIGNED'}
                         </span>
-                        <span className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded">
-                          {q.chapter_name}
+                        <span className="px-2.5 py-0.5 bg-slate-100 text-slate-900 font-semibold rounded border border-slate-200">
+                          {q.chapter_name || q.unit_code}
                         </span>
-                        <span className="px-2 py-0.5 bg-violet-50 text-violet-700 font-mono rounded">
-                          {q.primary_topic_code}
-                        </span>
-                        <span className="text-slate-400">
+                        {q.topic_name && (
+                          <span className="px-2 py-0.5 bg-indigo-50/70 text-indigo-800 font-medium text-[11px] rounded border border-indigo-100 max-w-xs truncate" title={q.topic_name}>
+                            {q.topic_name}
+                          </span>
+                        )}
+                        <span className="text-slate-400 text-[11px] truncate max-w-[200px]" title={q.source_pdf}>
                           {q.source_pdf} (p.{q.page_number})
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {/* Guardrail Badge */}
-                        {q.guardrail_status === 'PASSED' ? (
-                          <span className="flex items-center gap-1 text-xs px-2 py-0.5 bg-emerald-50 text-emerald-700 font-semibold rounded">
-                            <Check className="h-3 w-3" /> Guardrails Passed
-                          </span>
-                        ) : (
-                          <span className="flex items-center gap-1 text-xs px-2 py-0.5 bg-red-50 text-red-700 font-semibold rounded">
-                            <X className="h-3 w-3" /> Guardrail Issues
-                          </span>
-                        )}
-
-                        {/* Solver Badge */}
-                        {q.solver_status === 'MATCHED' && (
-                          <span className="flex items-center gap-1 text-xs px-2 py-0.5 bg-emerald-50 text-emerald-700 font-semibold rounded">
-                            <CheckCircle2 className="h-3 w-3" /> Solver Matched ({q.solver_option})
-                          </span>
-                        )}
-                        {q.solver_status === 'DISCREPANCY' && (
-                          <span className="flex items-center gap-1 text-xs px-2 py-0.5 bg-amber-50 text-amber-700 font-semibold rounded">
-                            <AlertTriangle className="h-3 w-3" /> Solver Discrepancy (Ext: {q.correct_option} vs Sol: {q.solver_option})
-                          </span>
-                        )}
-
+                      <div className="flex flex-wrap items-center gap-2">
                         {/* Review Status Badge */}
-                        <span className={`text-xs px-2 py-0.5 font-bold uppercase rounded ${
-                          isApproved ? 'bg-emerald-100 text-emerald-800' :
-                          isRejected ? 'bg-red-100 text-red-800' :
-                          isPromoted ? 'bg-indigo-100 text-indigo-800' :
-                          'bg-amber-100 text-amber-800'
+                        <span className={`text-[11px] px-2.5 py-0.5 font-bold uppercase rounded-full ${
+                          isApproved ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' :
+                          isRejected ? 'bg-red-100 text-red-800 border border-red-300' :
+                          isPromoted ? 'bg-indigo-100 text-indigo-800 border border-indigo-300' :
+                          'bg-amber-100 text-amber-800 border border-amber-300'
                         }`}>
-                          {q.review_status}
+                          {q.review_status === 'PENDING_REVIEW' ? 'Needs Review' : q.review_status}
                         </span>
 
-                        <span className="flex items-center gap-1 text-xs font-mono text-purple-600 bg-purple-50 px-2 py-0.5 rounded">
-                          <Cpu className="h-3 w-3" /> {q.total_tokens} tok
-                        </span>
+                        <button
+                          onClick={() => isEditingThis ? setEditingStagedId(null) : handleStartStagedEdit(q)}
+                          className={`flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg cursor-pointer transition-colors shadow-2xs ${
+                            isEditingThis
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+                          }`}
+                        >
+                          <Edit3 className="h-3 w-3" /> {isEditingThis ? 'Close Edit' : 'Edit'}
+                        </button>
                       </div>
                     </div>
 
-                    {/* STEM */}
-                    <div className="text-base text-slate-900 leading-relaxed font-serif my-3 whitespace-pre-wrap">
-                      <MathSpan text={q.question_text_latex} />
-                    </div>
-
-                    {/* DISCREPANCY QUICK-RESOLVER BANNER */}
-                    {hasDiscrepancy && (
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-amber-50/90 border border-amber-200 rounded-lg text-xs my-3 text-amber-900 shadow-2xs">
-                        <div className="flex items-center gap-2">
-                          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                          <span>
-                            Qwen extracted <b>Option {q.correct_option}</b>, but AIR-1 Blind Solver derived <b>Option {q.solver_option}</b>.
+                    {/* EDITING FORM */}
+                    {isEditingThis ? (
+                      <div className="mt-3 p-4 bg-slate-50 border border-indigo-200 rounded-xl space-y-4">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                          <div className="flex items-center gap-2">
+                            <Edit3 className="h-4 w-4 text-indigo-600" />
+                            <span className="font-bold text-xs uppercase text-indigo-900 tracking-wide">
+                              Correct Taxonomy & Content for Question #{q.id}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 font-medium">
+                            Official JEE Main Canonical 3-Tier Hierarchy
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            onClick={() => handleSelectAnswer(q.id, q.solver_option)}
-                            className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded cursor-pointer transition-colors shadow-2xs"
-                          >
-                            Set to Solver ({q.solver_option}) & Approve
-                          </button>
-                          <button
-                            onClick={() => handleSelectAnswer(q.id, q.correct_option)}
-                            className="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded cursor-pointer transition-colors"
-                          >
-                            Keep Extracted ({q.correct_option})
-                          </button>
-                        </div>
-                      </div>
-                    )}
 
-                    {/* OPTIONS */}
-                    {opts.length > 0 && (
-                      <div className="space-y-1 my-3">
-                        <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                          Options (Click any option to set as correct answer):
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                          {opts.map((opt: any, optIdx: number) => {
-                            const optLabel = String.fromCharCode(65 + optIdx);
-                            const isSelectedCorrectKey = q.correct_option === optLabel;
-                            const isSolverKey = q.solver_option === optLabel;
+                        {/* TAXONOMY DROPDOWNS */}
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-white p-3 rounded-lg border border-slate-200">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                              Subject
+                            </label>
+                            <select
+                              value={editStagedSubject}
+                              onChange={(e) => {
+                                const s = e.target.value;
+                                setEditStagedSubject(s);
+                                const chs = (canonicalTaxonomy as any)[s] || [];
+                                const firstUnit = chs[0]?.unit_code || '';
+                                setEditStagedUnit(firstUnit);
+                                const firstTopic = chs[0]?.topics?.[0]?.topic_code || '';
+                                setEditStagedTopic(firstTopic);
+                              }}
+                              className="w-full text-xs p-2 rounded-lg border border-slate-300 font-semibold bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
+                            >
+                              <option value="Physics">Physics</option>
+                              <option value="Chemistry">Chemistry</option>
+                              <option value="Mathematics">Mathematics</option>
+                            </select>
+                          </div>
 
-                            return (
-                              <div 
-                                key={optIdx} 
-                                onClick={() => handleSelectAnswer(q.id, optLabel)}
-                                title={`Click to set Option ${optLabel} as the correct answer`}
-                                className={`p-3 rounded-lg border text-sm flex items-start gap-2.5 cursor-pointer transition-all hover:scale-[1.005] ${
-                                  isSelectedCorrectKey 
-                                    ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/20 text-emerald-950 font-medium'
-                                    : 'bg-slate-50/70 border-slate-200 text-slate-800 hover:bg-indigo-50/50 hover:border-indigo-300'
-                                }`}
-                              >
-                                <span className={`font-semibold text-xs rounded px-2 py-0.5 border shrink-0 transition-colors ${
-                                  isSelectedCorrectKey ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-700 border-slate-200'
-                                }`}>
-                                  {optLabel}
-                                </span>
-                                <div className="grow">
-                                  <MathSpan text={typeof opt === 'string' ? opt : (opt.text || '')} />
-                                </div>
-                                {isSelectedCorrectKey && (
-                                  <span className="text-[10px] font-bold uppercase bg-emerald-200 text-emerald-800 px-2 py-0.5 rounded shrink-0 flex items-center gap-1 shadow-2xs">
-                                    <Check className="h-3 w-3" /> Correct Answer
-                                  </span>
-                                )}
-                                {isSolverKey && !isSelectedCorrectKey && (
-                                  <span className="text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded shrink-0">
-                                    Solver Derived: {optLabel}
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                              Unit / Chapter ({((canonicalTaxonomy as any)[editStagedSubject] || []).length} Units)
+                            </label>
+                            <select
+                              value={editStagedUnit}
+                              onChange={(e) => {
+                                const u = e.target.value;
+                                setEditStagedUnit(u);
+                                const chs = (canonicalTaxonomy as any)[editStagedSubject] || [];
+                                const ch = chs.find((c: any) => c.unit_code === u);
+                                const firstTopic = ch?.topics?.[0]?.topic_code || '';
+                                setEditStagedTopic(firstTopic);
+                              }}
+                              className="w-full text-xs p-2 rounded-lg border border-slate-300 font-medium bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
+                            >
+                              {((canonicalTaxonomy as any)[editStagedSubject] || []).map((ch: any) => (
+                                <option key={ch.unit_code} value={ch.unit_code}>
+                                  {ch.chapter_name} ({ch.unit_code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                    {/* GUARDRAIL FLAW WARNINGS */}
-                    {notes.length > 0 && (
-                      <div className="p-3 bg-red-50/80 border border-red-200 rounded-lg text-xs text-red-800 my-2">
-                        <div className="font-semibold flex items-center gap-1.5 mb-1">
-                          <XCircle className="h-3.5 w-3.5" /> Guardrail Issues Detected:
-                        </div>
-                        <ul className="list-disc list-inside space-y-0.5">
-                          {notes.map((n: string, i: number) => (
-                            <li key={i}>{n}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                              Subunit / Topic
+                            </label>
+                            <select
+                              value={editStagedTopic}
+                              onChange={(e) => setEditStagedTopic(e.target.value)}
+                              className="w-full text-xs p-2 rounded-lg border border-slate-300 font-medium bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
+                            >
+                              {(((canonicalTaxonomy as any)[editStagedSubject] || [])
+                                .find((c: any) => c.unit_code === editStagedUnit)?.topics || []).map((top: any) => (
+                                <option key={top.topic_code} value={top.topic_code}>
+                                  {top.topic_code}: {top.topic_name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                    {/* SOLVER REASONING TOGGLE */}
-                    {q.solver_reasoning && (
-                      <div className="my-2 border-t border-slate-100 pt-2">
-                        <button
-                          onClick={() => toggleReasoning(q.id)}
-                          className="flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                        >
-                          {expandedReasoning[q.id] ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                          {expandedReasoning[q.id] ? 'Hide Blind Solver Derivation' : 'View AIR-1 Blind Solver Derivation'}
-                        </button>
-                        {expandedReasoning[q.id] && (
-                          <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 font-mono leading-relaxed">
-                            <MathSpan text={q.solver_reasoning} />
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                              Question Type
+                            </label>
+                            <select
+                              value={editStagedType}
+                              onChange={(e) => setEditStagedType(e.target.value)}
+                              className="w-full text-xs p-2 rounded-lg border border-slate-300 font-semibold bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
+                            >
+                              <option value="SINGLE_CHOICE">Single Choice MCQ</option>
+                              <option value="NUMERICAL">Numerical / Integer</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* STEM EDIT */}
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-bold text-slate-600 uppercase">
+                              Question Stem (LaTeX):
+                            </label>
+                            <span className="text-[11px] text-slate-400">Wrap math expressions in $...$</span>
+                          </div>
+                          <textarea
+                            rows={4}
+                            value={editStagedStem}
+                            onChange={(e) => setEditStagedStem(e.target.value)}
+                            className="w-full font-mono text-xs p-3 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+                          />
+                          {editStagedStem && (
+                            <div className="p-3 bg-white rounded-lg border border-slate-200 text-sm font-serif leading-relaxed text-slate-900 mt-1 whitespace-pre-wrap">
+                              <div className="text-[10px] font-bold uppercase text-slate-400 mb-1">Live STEM Preview:</div>
+                              <MathSpan text={editStagedStem} />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* OPTIONS / NUMERICAL VALUE EDIT */}
+                        {editStagedType !== 'NUMERICAL' ? (
+                          <div className="space-y-2">
+                            <label className="text-[11px] font-bold text-slate-600 uppercase block">
+                              Options (Click letter to designate Correct Answer):
+                            </label>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {editStagedOptions.map((optText, optIdx) => {
+                                const optLetter = String.fromCharCode(65 + optIdx);
+                                const isCorrectKey = editStagedCorrectOption === optLetter;
+                                return (
+                                  <div key={optIdx} className={`p-2.5 rounded-lg border flex items-start gap-2 bg-white ${
+                                    isCorrectKey ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-slate-200'
+                                  }`}>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditStagedCorrectOption(optLetter)}
+                                      className={`w-7 h-7 rounded font-bold text-xs shrink-0 cursor-pointer transition-colors ${
+                                        isCorrectKey ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                      }`}
+                                      title={`Mark Option ${optLetter} as correct`}
+                                    >
+                                      {optLetter}
+                                    </button>
+                                    <div className="grow space-y-1">
+                                      <input
+                                        type="text"
+                                        value={optText}
+                                        onChange={(e) => {
+                                          const next = [...editStagedOptions];
+                                          next[optIdx] = e.target.value;
+                                          setEditStagedOptions(next);
+                                        }}
+                                        placeholder={`Option ${optLetter} text / LaTeX`}
+                                        className="w-full text-xs p-1.5 rounded border border-slate-200 focus:outline-hidden focus:border-indigo-500"
+                                      />
+                                      {optText && (
+                                        <div className="text-xs text-slate-700 pt-0.5">
+                                          <MathSpan text={optText} />
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="text-[11px] font-bold text-slate-600 uppercase block mb-1">
+                              Numerical Target / Correct Value:
+                            </label>
+                            <input
+                              type="text"
+                              value={editStagedCorrectOption}
+                              onChange={(e) => setEditStagedCorrectOption(e.target.value)}
+                              placeholder="e.g. 4, 3.14, 25"
+                              className="w-48 text-xs p-2 rounded-lg border border-slate-300 font-mono font-bold text-emerald-700 bg-white"
+                            />
                           </div>
                         )}
-                      </div>
-                    )}
 
-                    {/* ACTION BUTTONS */}
-                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                      <button
-                        onClick={() => handleReject(q.id)}
-                        disabled={isRejected || isPromoted}
-                        className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-600 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-40 transition-colors cursor-pointer"
-                      >
-                        <X className="h-3 w-3" /> Reject
-                      </button>
-                      <button
-                        onClick={() => handleApprove(q.id)}
-                        disabled={isApproved || isPromoted}
-                        className="flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-300 rounded-lg hover:bg-emerald-100 disabled:opacity-40 transition-colors cursor-pointer"
-                      >
-                        <Check className="h-3 w-3" /> Approve for Production
-                      </button>
-                    </div>
+                        {/* SOLUTION EDIT */}
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-bold text-slate-600 uppercase">
+                              Step-by-Step Solution & Proof (LaTeX):
+                            </label>
+                            <span className="text-[11px] text-slate-400">Pedagogical derivation</span>
+                          </div>
+                          <textarea
+                            rows={4}
+                            value={editStagedSolution}
+                            onChange={(e) => setEditStagedSolution(e.target.value)}
+                            className="w-full font-mono text-xs p-3 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+                          />
+                          {editStagedSolution && (
+                            <div className="p-3 bg-indigo-50/40 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800 mt-1 whitespace-pre-wrap">
+                              <div className="text-[10px] font-bold uppercase text-indigo-500 mb-1">Solution LaTeX Preview:</div>
+                              <MathSpan text={editStagedSolution} />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* FORM ACTIONS */}
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                          <button
+                            type="button"
+                            onClick={() => setEditingStagedId(null)}
+                            className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingStagedEdit}
+                            onClick={() => handleSaveStagedEdit(q.id, false)}
+                            className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-2xs cursor-pointer disabled:opacity-50"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            {savingStagedEdit ? 'Saving...' : 'Save Taxonomy & Edits'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingStagedEdit}
+                            onClick={() => handleSaveStagedEdit(q.id, true)}
+                            className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-2xs cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Save & Approve for Live Database
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        {/* STEM */}
+                        <div className="text-base text-slate-900 leading-relaxed font-serif my-3 whitespace-pre-wrap">
+                          <MathSpan text={q.question_text_latex} />
+                        </div>
+
+                        {/* DISCREPANCY QUICK-RESOLVER BANNER */}
+                        {hasDiscrepancy && (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-amber-50/90 border border-amber-200 rounded-lg text-xs my-3 text-amber-900 shadow-2xs">
+                            <div className="flex items-center gap-2">
+                              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                              <span>
+                                Qwen extracted <b>Option {q.correct_option}</b>, but AIR-1 Blind Solver derived <b>Option {q.solver_option}</b>.
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                onClick={() => handleSelectAnswer(q.id, q.solver_option)}
+                                className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded cursor-pointer transition-colors shadow-2xs"
+                              >
+                                Set to Solver ({q.solver_option}) & Approve
+                              </button>
+                              <button
+                                onClick={() => handleSelectAnswer(q.id, q.correct_option)}
+                                className="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold rounded cursor-pointer transition-colors"
+                              >
+                                Keep Extracted ({q.correct_option})
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* OPTIONS DISPLAY (WITH INTERACTIVE TEST MODE & REVEAL BUTTON) OR NUMERICAL DISPLAY */}
+                        {(() => {
+                          const isNumerical = q.question_type === 'NUMERICAL' || q.question_type === 'INTEGER' || q.question_type === 'INTEGER_ANSWER' || q.question_type === 'FILL_IN_THE_BLANK';
+                          const validOptions = opts.filter((opt: any) => {
+                            const t = typeof opt === 'string' ? opt : (opt?.text || '');
+                            return t.trim().length > 0;
+                          });
+                          const hasValidOptions = validOptions.length > 0;
+
+                          if (isNumerical) {
+                            const hasNumericTarget = q.numerical_target !== null && q.numerical_target !== undefined;
+                            const hasValidOptionTarget = Boolean(q.correct_option && !['A', 'B', 'C', 'D', 'E', 'F'].includes(q.correct_option.trim().toUpperCase()));
+                            const hasTarget = hasNumericTarget || hasValidOptionTarget;
+                            const targetVal = hasNumericTarget 
+                              ? String(q.numerical_target) 
+                              : (hasValidOptionTarget ? q.correct_option : null);
+                            const isRevealed = showAllStagedAnswers || Boolean(stagedRevealedAnswers[q.id]);
+                            return (
+                              <div className="p-4 bg-emerald-50/60 rounded-xl border border-emerald-200 my-3 space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5 uppercase tracking-wide">
+                                    <Sparkles className="h-4 w-4 text-emerald-600" />
+                                    Section B: Numerical Value Question (No A/B/C/D Options in JEE)
+                                  </span>
+                                  {hasTarget && (
+                                    <button
+                                      onClick={() => setStagedRevealedAnswers(prev => ({ ...prev, [q.id]: !prev[q.id] }))}
+                                      className="text-xs text-emerald-700 hover:text-emerald-900 font-semibold cursor-pointer underline"
+                                    >
+                                      {isRevealed ? 'Hide Target Value' : 'Reveal Target Value'}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 pt-1">
+                                  <span className="text-xs text-slate-700 font-semibold">Official Answer Key Target:</span>
+                                  {hasTarget ? (
+                                    <>
+                                      <span className="font-mono font-extrabold text-emerald-800 bg-white px-3.5 py-1 rounded-lg border border-emerald-300 text-base shadow-2xs">
+                                        {isRevealed ? targetVal : '••••'}
+                                      </span>
+                                      {isRevealed && (
+                                        <span className="text-xs text-emerald-700 font-medium">
+                                          (Candidate must type this numerical value in exam CBT)
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span className="text-xs text-amber-800 bg-amber-50 px-3 py-1 rounded-lg border border-amber-300 font-semibold flex items-center gap-1.5">
+                                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                                      Answer Key Pending Verification (Click [Edit & Correct] above to set target value)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (!hasValidOptions) {
+                            return (
+                              <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-xs text-amber-900 my-3 flex items-center gap-2">
+                                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                                <span>Options for this question contained visual chemical structures or diagrams not captured in text OCR (automatically held in Review/Issues).</span>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-1.5 my-3">
+                              <div className="flex items-center justify-between mb-1">
+                                <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                                  Options (Click to test your answer):
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  {Boolean(stagedRevealedAnswers[q.id]) && !q.correct_option && (
+                                    <span className="text-[11px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 font-semibold">
+                                      Key Pending Review
+                                    </span>
+                                  )}
+                                  <button
+                                    onClick={() => setStagedRevealedAnswers(prev => ({ ...prev, [q.id]: !prev[q.id] }))}
+                                    className="text-xs text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
+                                  >
+                                    {stagedRevealedAnswers[q.id] ? 'Hide Correct Answer' : 'Reveal Correct Answer'}
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                {opts.map((opt: any, optIdx: number) => {
+                                  const optLabel = String.fromCharCode(65 + optIdx);
+                                  const hasKey = Boolean(q.correct_option && q.correct_option.trim());
+                                  const isCorrect = hasKey && (q.correct_option || '').trim().toUpperCase() === optLabel;
+                                  const isSelected = stagedUserAnswers[q.id] === optLabel;
+                                  const isRevealed = showAllStagedAnswers || Boolean(stagedRevealedAnswers[q.id]);
+                                  const hasAnswered = Boolean(stagedUserAnswers[q.id]);
+                                  const showCorrectHighlight = isCorrect && (isRevealed || hasAnswered);
+
+                                  let cardStyle = 'bg-slate-50/70 border-slate-200 text-slate-800 hover:bg-slate-100/70';
+                                  if (isSelected) {
+                                    cardStyle = isCorrect
+                                      ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/20 text-emerald-950 font-bold'
+                                      : 'bg-rose-50 border-rose-400 ring-2 ring-rose-500/20 text-rose-950 font-medium';
+                                  } else if (showCorrectHighlight) {
+                                    cardStyle = 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold';
+                                  }
+
+                                  return (
+                                    <div
+                                      key={optIdx}
+                                      onClick={() => setStagedUserAnswers(prev => ({ ...prev, [q.id]: optLabel }))}
+                                      className={`p-3 rounded-lg border text-sm flex items-start gap-2.5 cursor-pointer transition-all ${cardStyle}`}
+                                    >
+                                      <span className={`font-semibold text-xs rounded px-2 py-0.5 border shrink-0 ${
+                                        isSelected && isCorrect ? 'bg-emerald-600 text-white border-emerald-600' :
+                                        isSelected && !isCorrect ? 'bg-rose-600 text-white border-rose-600' :
+                                        showCorrectHighlight ? 'bg-emerald-600 text-white border-emerald-600' :
+                                        'bg-white text-slate-700 border-slate-200'
+                                      }`}>
+                                        {optLabel}
+                                      </span>
+                                      <div className="grow">
+                                        <MathSpan text={typeof opt === 'string' ? opt : (opt.text || '')} />
+                                        {typeof opt === 'object' && opt?.image_s3_key && (
+                                          <img
+                                            src={`${API_BASE}/api/v1/images/${encodeURIComponent(opt.image_s3_key)}/raw`}
+                                            alt={`Option ${optLabel}`}
+                                            className="max-h-24 w-auto rounded border border-slate-200 bg-white p-1 mt-1"
+                                          />
+                                        )}
+                                      </div>
+                                      {showCorrectHighlight && (
+                                        <span className="text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0 flex items-center gap-0.5">
+                                          <Check className="h-3 w-3" /> Correct Key
+                                        </span>
+                                      )}
+                                      {q.solver_option === optLabel && !isCorrect && (
+                                        <span className="text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded shrink-0">
+                                          Solver: {optLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {/* GUARDRAIL FLAW WARNINGS */}
+                        {notes.length > 0 && (
+                          <div className="p-3 bg-red-50/80 border border-red-200 rounded-lg text-xs text-red-800 my-2">
+                            <div className="font-semibold flex items-center gap-1.5 mb-1">
+                              <XCircle className="h-3.5 w-3.5" /> Guardrail Issues Detected:
+                            </div>
+                            <ul className="list-disc list-inside space-y-0.5">
+                              {notes.map((n: string, i: number) => (
+                                <li key={i}>{n}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {/* SOLUTION & REVIEW DECISION FOOTER */}
+                        <div className="pt-3 mt-3 border-t border-slate-100 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              {q.solution_text_latex ? (
+                                <button
+                                  onClick={() => setStagedExpandedSolution(prev => ({ ...prev, [q.id]: !prev[q.id] }))}
+                                  className="flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                                >
+                                  {stagedExpandedSolution[q.id] ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                                  {stagedExpandedSolution[q.id] ? 'Hide Solution' : 'View Solution'}
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">No solution text</span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => handleReject(q.id)}
+                                disabled={isRejected || isPromoted}
+                                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 disabled:opacity-40 transition-colors cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                {isRejected ? 'Rejected' : 'Reject / Skip'}
+                              </button>
+                              <button
+                                onClick={() => handleApprove(q.id)}
+                                disabled={isApproved || isPromoted}
+                                className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-40 transition-colors cursor-pointer shadow-xs"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                {isApproved ? 'Approved ✓' : isPromoted ? 'Promoted Live' : 'Approve to Add'}
+                              </button>
+                            </div>
+                          </div>
+
+                          {q.solution_text_latex && stagedExpandedSolution[q.id] && (
+                            <div className="p-4 bg-indigo-50/40 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800 whitespace-pre-wrap">
+                              <MathSpan text={q.solution_text_latex} />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* SOLVER REASONING TOGGLE */}
+                        {q.solver_reasoning && (
+                          <div className="my-2 border-t border-slate-100 pt-2">
+                            <button
+                              onClick={() => toggleReasoning(q.id)}
+                              className="flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-800 cursor-pointer"
+                            >
+                              {expandedReasoning[q.id] ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                              {expandedReasoning[q.id] ? 'Hide Blind Solver Derivation' : 'View AIR-1 Blind Solver Derivation'}
+                            </button>
+                            {expandedReasoning[q.id] && (
+                              <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 font-mono leading-relaxed">
+                                <MathSpan text={q.solver_reasoning} />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 );
               })}
@@ -773,229 +1766,242 @@ export function StagingReviewView() {
           </div>
         </div>
       ) : (
-        /* DATABASE QUESTION AUDIT & LIVE TEST */
         <div className="space-y-4">
-          {/* BANNER & SEARCH BAR */}
-          <div className="bg-white p-4 rounded-xl border border-rose-200/80 bg-rose-50/20 shadow-2xs space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* VAULT BANNER */}
+          <div className="bg-gradient-to-r from-emerald-900 via-teal-900 to-slate-900 text-white rounded-xl p-5 shadow-sm border border-emerald-700/40">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
-                <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                  <BookOpen className="h-4 w-4 text-rose-600" />
-                  Live Database Question Audit & Interactive Test Mode
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="px-2.5 py-0.5 text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 rounded-full flex items-center gap-1.5">
+                    <Sparkles className="h-3 w-3" /> Gold Standard Vault
+                  </span>
+                  <span className="text-xs text-emerald-200/70 font-mono">public.verified_questions</span>
+                </div>
+                <h3 className="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+                  <Award className="h-5 w-5 text-emerald-400" /> 100% Verified Questions Vault
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Browse and test every verified question in the active database. If you spot a broken or poorly formatted question, click <strong className="text-rose-600">Remove from Database</strong> to immediately eliminate it.
+                <p className="text-xs text-emerald-100/80 max-w-2xl mt-1 leading-relaxed">
+                  Only 100% flawless questions confirmed by <strong>AIR-1 Blind Solver parity</strong> (Answer Key == Solver Proof) or <strong>manual expert review</strong>. Fully air-gapped from unverified staging questions.
                 </p>
               </div>
-              <div className="text-xs font-semibold px-3 py-1 bg-rose-100 text-rose-800 rounded-full border border-rose-200">
-                {dbTotal} Active Questions
+
+              {/* KPI STATS */}
+              <div className="flex flex-wrap items-center gap-2 bg-white/10 p-2.5 rounded-lg border border-white/10 backdrop-blur-xs shrink-0">
+                <div className="text-center px-3 py-1 border-r border-white/10">
+                  <div className="text-lg font-black text-emerald-300 font-mono">{vvSummary?.total_verified || vvTotal}</div>
+                  <div className="text-[10px] uppercase font-bold text-emerald-100/70 tracking-wider">Total Vault</div>
+                </div>
+                <div className="text-center px-3 py-1 border-r border-white/10">
+                  <div className="text-lg font-black text-amber-300 font-mono">{vvSummary?.by_method?.DUAL_VERIFIED || 0}</div>
+                  <div className="text-[10px] uppercase font-bold text-amber-100/70 tracking-wider">Dual Verified</div>
+                </div>
+                <div className="text-center px-3 py-1 border-r border-white/10">
+                  <div className="text-lg font-black text-cyan-300 font-mono">{vvSummary?.by_method?.BLIND_SOLVER_PARITY || 0}</div>
+                  <div className="text-[10px] uppercase font-bold text-cyan-100/70 tracking-wider">Blind Parity</div>
+                </div>
+                <div className="text-center px-3 py-1">
+                  <div className="text-lg font-black text-emerald-200 font-mono">{vvSummary?.by_method?.HUMAN_CHECK || 0}</div>
+                  <div className="text-[10px] uppercase font-bold text-emerald-100/70 tracking-wider">Human Checked</div>
+                </div>
               </div>
             </div>
+          </div>
 
-            {/* FILTERS & SEARCH */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-rose-100">
-              <div className="flex flex-wrap items-center gap-2">
-                {/* VERIFICATION QUEUE TOGGLE */}
-                <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs font-semibold">
-                  <button
-                    onClick={() => { setDbVerifiedStatus('UNVERIFIED'); setDbPage(0); fetchDbQuestions(0, dbSubject, dbUnit, dbTopic, dbSearch, 'UNVERIFIED'); }}
-                    className={`px-3 py-1.5 rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
-                      dbVerifiedStatus === 'UNVERIFIED'
-                        ? 'bg-amber-500 text-white shadow-2xs font-bold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <span>Needs Review</span>
-                    <span className="px-1.5 py-0.2 bg-black/15 rounded-full text-[10px]">
-                      {dbCounts.unverified || 0}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => { setDbVerifiedStatus('VERIFIED'); setDbPage(0); fetchDbQuestions(0, dbSubject, dbUnit, dbTopic, dbSearch, 'VERIFIED'); }}
-                    className={`px-3 py-1.5 rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
-                      dbVerifiedStatus === 'VERIFIED'
-                        ? 'bg-emerald-600 text-white shadow-2xs font-bold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <span>Verified</span>
-                    <span className="px-1.5 py-0.2 bg-black/15 rounded-full text-[10px]">
-                      {dbCounts.verified || 0}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => { setDbVerifiedStatus('ALL'); setDbPage(0); fetchDbQuestions(0, dbSubject, dbUnit, dbTopic, dbSearch, 'ALL'); }}
-                    className={`px-3 py-1.5 rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
-                      dbVerifiedStatus === 'ALL'
-                        ? 'bg-indigo-600 text-white shadow-2xs font-bold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <span>All</span>
-                    <span className="px-1.5 py-0.2 bg-black/15 rounded-full text-[10px]">
-                      {dbCounts.total || 0}
-                    </span>
-                  </button>
-                </div>
-
-                {/* SUBJECT PILLS */}
-                <div className="flex items-center gap-1 text-xs">
-                  {['ALL', 'PHYSICS', 'CHEMISTRY', 'MATHEMATICS'].map(subj => (
+          {/* FILTER TOOLBAR */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              {/* SUBJECT FILTER */}
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-400 font-bold mr-1 uppercase tracking-wider text-[11px]">Subject:</span>
+                {['ALL', 'PHYSICS', 'CHEMISTRY', 'MATHEMATICS'].map((subj) => {
+                  const count = subj === 'ALL' 
+                    ? vvSummary?.total_verified || vvTotal
+                    : vvSummary?.by_subject?.[subj] || 0;
+                  return (
                     <button
                       key={subj}
-                      onClick={() => { 
-                        setDbSubject(subj); 
-                        setDbUnit('ALL'); 
-                        setDbTopic('ALL'); 
-                        setDbPage(0); 
-                        fetchDbTaxonomy(subj);
-                        fetchDbQuestions(0, subj, 'ALL', 'ALL', dbSearch, dbVerifiedStatus); 
-                      }}
-                      className={`px-3 py-1 rounded-full font-semibold transition-colors cursor-pointer ${
-                        dbSubject === subj
-                          ? 'bg-rose-600 text-white shadow-2xs'
-                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+                      onClick={() => { setVvSubject(subj); setVvUnit('ALL'); setVvPage(0); }}
+                      className={`px-3 py-1.5 rounded-full font-bold transition-all cursor-pointer ${
+                        vvSubject === subj
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      {subj}
+                      {subj} <span className="opacity-70 font-mono font-normal">({count})</span>
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
 
-              {/* SEARCH INPUT */}
-              <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-200 text-xs w-full md:w-72">
-                <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Search questions by text or UID..."
-                  value={dbSearch}
-                  onChange={(e) => setDbSearch(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { setDbPage(0); fetchDbQuestions(0, dbSubject, dbUnit, dbTopic, dbSearch, dbVerifiedStatus); } }}
-                  className="grow bg-transparent outline-none text-slate-800 placeholder-slate-400"
-                />
+              {/* SEARCH */}
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={vvSearch}
+                    onChange={(e) => setVvSearch(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { setVvPage(0); fetchVerifiedQuestions(0, vvSubject, vvUnit, vvMethod, vvSearch); }}}
+                    placeholder="Search verified vault..."
+                    className="w-56 text-xs pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                </div>
                 <button
-                  onClick={() => { setDbPage(0); fetchDbQuestions(0, dbSubject, dbUnit, dbTopic, dbSearch, dbVerifiedStatus); }}
-                  className="px-2.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold rounded text-[11px] border border-rose-200 cursor-pointer"
+                  onClick={() => { setVvPage(0); fetchVerifiedQuestions(0, vvSubject, vvUnit, vvMethod, vvSearch); }}
+                  className="px-3 py-1.5 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 cursor-pointer shadow-2xs"
                 >
                   Search
                 </button>
               </div>
             </div>
 
-            {/* UNIT & SUBTOPIC DRILL-DOWN FILTERS */}
-            <div className="flex flex-wrap items-center gap-3 pt-2.5 border-t border-rose-100/70 text-xs">
-              <div className="flex items-center gap-1 text-slate-700 font-bold shrink-0">
-                <Filter className="h-3.5 w-3.5 text-rose-600" />
-                <span>Unit:</span>
-              </div>
-              <div className="grow min-w-[240px] max-w-md">
-                <select
-                  value={dbUnit}
-                  onChange={(e) => {
-                    const u = e.target.value;
-                    setDbUnit(u);
-                    setDbTopic('ALL');
-                    setDbPage(0);
-                    fetchDbQuestions(0, dbSubject, u, 'ALL', dbSearch, dbVerifiedStatus);
-                  }}
-                  className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-rose-500 cursor-pointer shadow-2xs"
-                >
-                  <option value="ALL">All Units / Chapters ({dbTaxonomy.length})</option>
-                  {dbTaxonomy.map(u => (
-                    <option key={u.unit_code} value={u.unit_code}>
-                      {u.unit_code} — {u.unit_title} ({u.total_questions} Qs)
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* SUBTOPIC SELECTOR */}
-              <div className="flex items-center gap-1 text-slate-700 font-bold shrink-0 ml-1">
-                <span>Subtopic:</span>
-              </div>
-              <div className="grow min-w-[260px] max-w-lg">
-                <select
-                  value={dbTopic}
-                  disabled={dbUnit === 'ALL'}
-                  onChange={(e) => {
-                    const t = e.target.value;
-                    setDbTopic(t);
-                    setDbPage(0);
-                    fetchDbQuestions(0, dbSubject, dbUnit, t, dbSearch, dbVerifiedStatus);
-                  }}
-                  className={`w-full bg-white border rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none shadow-2xs cursor-pointer ${
-                    dbUnit === 'ALL'
-                      ? 'border-slate-200 text-slate-400 bg-slate-50 cursor-not-allowed'
-                      : 'border-slate-300 text-slate-800 focus:ring-1 focus:ring-rose-500'
+            {/* METHOD FILTER */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+              <span className="text-slate-400 font-bold mr-1 uppercase tracking-wider text-[11px]">Verification Source:</span>
+              {[
+                { id: 'ALL', label: 'All Verified', count: vvSummary?.total_verified || vvTotal },
+                { id: 'DUAL_VERIFIED', label: '🏆 Dual Verified (Solver + Human)', count: vvSummary?.by_method?.DUAL_VERIFIED || 0 },
+                { id: 'BLIND_SOLVER_PARITY', label: '🤖 Blind Solver Parity', count: vvSummary?.by_method?.BLIND_SOLVER_PARITY || 0 },
+                { id: 'HUMAN_CHECK', label: '👁️ Human Expert Checked', count: vvSummary?.by_method?.HUMAN_CHECK || 0 },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => { setVvMethod(m.id); setVvPage(0); }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    vvMethod === m.id
+                      ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 shadow-2xs'
+                      : 'bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  <option value="ALL">
-                    {dbUnit === 'ALL' ? 'Select a Unit first to choose Subtopic' : 'All 4 Subtopics in this Unit'}
-                  </option>
-                  {dbUnit !== 'ALL' && dbTaxonomy.find(u => u.unit_code === dbUnit)?.topics?.map((top: any) => (
-                    <option key={top.topic_code} value={top.topic_code}>
-                      {top.topic_code} — {top.topic_name} ({top.q_count} Qs)
-                    </option>
-                  ))}
-                </select>
+                  {m.label} <span className="font-mono font-normal opacity-70">({m.count})</span>
+                </button>
+              ))}
+            </div>
+
+            {/* CHAPTER / UNIT SELECTOR ROW IN VERIFIED VAULT */}
+            <div className="pt-2.5 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
+                  <span className="text-slate-500 font-bold uppercase tracking-wider flex items-center gap-1.5 shrink-0">
+                    <BookOpen className="h-3.5 w-3.5 text-emerald-600" />
+                    Chapter / Unit:
+                  </span>
+
+                  <div className="relative flex-1 max-w-xl">
+                    <select
+                      value={vvUnit}
+                      onChange={(e) => { setVvUnit(e.target.value); setVvPage(0); }}
+                      className="w-full bg-white border border-slate-300 hover:border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 rounded-lg px-3 py-1.5 text-xs text-slate-800 font-medium transition-all cursor-pointer shadow-2xs appearance-none pr-8"
+                    >
+                      <option value="ALL">
+                        🛡️ ALL CHAPTERS ({vvChapters.reduce((acc, c) => acc + (Number(c.verified_count) || 0), 0)} Verified · {vvChapters.reduce((acc, c) => acc + (Number(c.live_count) || 0), 0)} Live in DB)
+                      </option>
+                      {vvChapters.map((ch) => (
+                        <option key={ch.unit_code} value={ch.unit_code}>
+                          {ch.chapter_name} ({ch.unit_code}) — {ch.verified_count} verified • {ch.live_count} live in DB
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+
+                  {vvUnit !== 'ALL' && (
+                    <button
+                      onClick={() => { setVvUnit('ALL'); setVvPage(0); }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer border border-slate-200"
+                      title="Clear chapter filter"
+                    >
+                      <X className="h-3.5 w-3.5 text-slate-500" />
+                      Clear Filter
+                    </button>
+                  )}
+                </div>
+
+                {/* Active Chapter Details Pill */}
+                {vvUnit !== 'ALL' && (() => {
+                  const activeCh = vvChapters.find(c => c.unit_code === vvUnit);
+                  if (!activeCh) return null;
+                  return (
+                    <div className="flex items-center gap-2 bg-emerald-50/90 border border-emerald-200 text-emerald-900 px-3 py-1 rounded-lg text-xs shrink-0 shadow-2xs">
+                      <span className="font-bold text-emerald-950 max-w-[220px] truncate" title={activeCh.chapter_name}>
+                        {activeCh.chapter_name}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-200 text-emerald-800 text-[10px] font-mono font-bold">
+                        {activeCh.unit_code}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-white text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                        🛡️ {activeCh.verified_count} verified
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 shadow-2xs">
+                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>
+                        {activeCh.live_count} live in DB
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
-              {(dbUnit !== 'ALL' || dbTopic !== 'ALL') && (
-                <button
-                  onClick={() => {
-                    setDbUnit('ALL');
-                    setDbTopic('ALL');
-                    setDbPage(0);
-                    fetchDbQuestions(0, dbSubject, 'ALL', 'ALL', dbSearch, dbVerifiedStatus);
-                  }}
-                  className="px-2.5 py-1 text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-md border border-slate-200 text-[11px] font-bold transition-colors cursor-pointer"
-                >
-                  ✕ Clear Unit & Subtopic
-                </button>
+              {/* Quick Top Chapters Chips */}
+              {vvChapters.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-400 font-semibold text-[10px] uppercase tracking-wider mr-0.5">Top Units:</span>
+                  {vvChapters.slice(0, 5).map(ch => (
+                    <button
+                      key={ch.unit_code}
+                      onClick={() => { setVvUnit(vvUnit === ch.unit_code ? 'ALL' : ch.unit_code); setVvPage(0); }}
+                      className={`px-2 py-0.5 rounded-md font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
+                        vvUnit === ch.unit_code
+                          ? 'bg-emerald-700 text-white shadow-2xs'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/50'
+                      }`}
+                    >
+                      <span className="truncate max-w-[130px]">{ch.chapter_name}</span>
+                      <span className={`px-1 py-0.2 rounded text-[9px] font-mono ${vvUnit === ch.unit_code ? 'bg-emerald-900 text-emerald-100' : 'bg-slate-100 text-slate-600'}`}>
+                        {ch.verified_count} ver
+                      </span>
+                      <span className={`px-1 py-0.2 rounded text-[9px] font-mono font-bold ${vvUnit === ch.unit_code ? 'bg-emerald-800 text-emerald-100' : 'bg-emerald-50 text-emerald-700'}`}>
+                        {ch.live_count} live
+                      </span>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           </div>
 
-          {dbDeleteMsg && (
-            <div className="p-3 bg-rose-50 border border-rose-300 rounded-lg text-rose-800 text-xs flex items-center justify-between shadow-2xs">
-              <span className="font-medium">{dbDeleteMsg}</span>
-              <button onClick={() => setDbDeleteMsg(null)} className="text-rose-500 hover:text-rose-700 cursor-pointer">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-
           {/* QUESTIONS LIST */}
-          {dbLoading ? (
-            <div className="p-12 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
-              <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-rose-600" />
-              Loading database questions...
+          {vvLoading ? (
+            <div className="p-12 text-center text-slate-500 bg-white rounded-xl border border-slate-200">
+              <RefreshCw className="h-6 w-6 animate-spin mx-auto text-emerald-600 mb-2" />
+              <p className="text-xs font-medium">Loading verified questions vault...</p>
             </div>
-          ) : dbQuestions.length === 0 ? (
-            <div className="p-12 text-center text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
-              <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
-              <p className="font-semibold text-slate-700">No questions in this view.</p>
-              <p className="text-xs text-slate-400 mt-1">
-                {dbVerifiedStatus === 'UNVERIFIED' 
-                  ? 'All questions in this selection have been verified! Switch to "All" or "Verified" to view them.'
-                  : 'Try adjusting your subject or search criteria.'}
-              </p>
+          ) : vvQuestions.length === 0 ? (
+            <div className="p-12 text-center text-slate-500 bg-white rounded-xl border border-slate-200 space-y-2">
+              <ShieldCheck className="h-8 w-8 mx-auto text-emerald-600 opacity-60" />
+              <p className="text-sm font-bold text-slate-700">No verified questions match current filter</p>
+              <p className="text-xs text-slate-500">Try selecting "ALL" subjects or clearing your search filter.</p>
             </div>
           ) : (
             <div className="space-y-4">
-              {dbQuestions.map((q) => {
-                const isEditing = editingUid === q.question_uid;
-                const isVerified = q.academic_status === 'HUMAN_VERIFIED';
-                const userAns = dbUserAnswers[q.question_uid];
-                const isRevealed = dbRevealedAnswers[q.question_uid];
+              {vvDeleteMsg && (
+                <div className="p-3 bg-rose-50 border border-rose-300 rounded-lg text-xs font-bold text-rose-800 flex items-center justify-between shadow-2xs">
+                  <span className="flex items-center gap-1.5">
+                    <Trash2 className="h-4 w-4 text-rose-600" /> {vvDeleteMsg}
+                  </span>
+                  <button onClick={() => setVvDeleteMsg(null)} className="text-rose-500 hover:text-rose-800 cursor-pointer">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {vvQuestions.map((q) => {
+                const userAns = vvUserAnswers[q.question_uid];
+                const isRevealed = vvRevealedAnswers[q.question_uid];
                 const hasAnswered = !!userAns;
                 const opts = Array.isArray(q.options) ? q.options : (typeof q.options === 'string' ? JSON.parse(q.options || '[]') : []);
 
                 return (
-                  <div key={q.question_uid} className={`bg-white rounded-xl border p-5 shadow-2xs space-y-4 transition-all ${
-                    isVerified ? 'border-emerald-200 bg-emerald-50/10' : 'border-slate-200 hover:border-slate-300'
-                  }`}>
+                  <div key={q.question_uid} className="bg-white rounded-xl border border-emerald-200/80 p-5 shadow-2xs space-y-4 transition-all hover:border-emerald-300">
                     {/* CARD HEADER */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1012,47 +2018,42 @@ export function StagingReviewView() {
                         <span className="text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
                           {q.chapter_name || q.unit_code}
                         </span>
-                        <span className="text-[11px] font-mono text-slate-500">
-                          {q.primary_topic_code}
-                        </span>
-                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 bg-slate-100 text-slate-600 rounded">
-                          {q.question_type}
-                        </span>
-                        {isVerified && (
-                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded flex items-center gap-1">
-                            <Check className="h-3 w-3" /> Verified
+                        {q.primary_topic_code && (
+                          <span className="text-[11px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                            {q.primary_topic_code}
+                          </span>
+                        )}
+
+                        {/* VERIFICATION BADGE */}
+                        {q.verification_method === 'DUAL_VERIFIED' ? (
+                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-gradient-to-r from-amber-500 to-emerald-600 text-white flex items-center gap-1 shadow-2xs">
+                            <Sparkles className="h-3 w-3" /> Dual Verified (AIR-1 Solver + Human)
+                          </span>
+                        ) : q.verification_method === 'HUMAN_CHECK' ? (
+                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                            <ShieldCheck className="h-3 w-3 text-emerald-600" /> Human Expert Verified
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300 flex items-center gap-1">
+                            <Cpu className="h-3 w-3 text-sky-600" /> Blind Solver 100% Parity
+                          </span>
+                        )}
+                        {q.verified_by && (
+                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-300">
+                            Verified by: {q.verified_by}
                           </span>
                         )}
                       </div>
 
-                      {/* ACTION BUTTONS (VERIFY, EDIT, REMOVE) */}
+                      {/* CARD ACTIONS */}
                       <div className="flex items-center gap-2">
-                        {!isVerified && (
-                          <button
-                            onClick={() => handleVerifyDbQuestion(q.question_uid, q.id)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-600 hover:text-white border border-emerald-300 rounded-lg transition-all shadow-2xs cursor-pointer"
-                            title="Verify question and remove from review queue"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Mark Verified
-                          </button>
-                        )}
+                        <div className="text-[11px] text-slate-400 font-mono hidden sm:block">
+                          Verified: {q.verified_at ? new Date(q.verified_at).toLocaleDateString() : 'Active'}
+                        </div>
                         <button
-                          onClick={() => isEditing ? setEditingUid(null) : handleStartEdit(q)}
-                          className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all shadow-2xs cursor-pointer border ${
-                            isEditing 
-                              ? 'bg-slate-200 text-slate-800 border-slate-300' 
-                              : 'text-indigo-700 bg-indigo-50 hover:bg-indigo-600 hover:text-white border-indigo-300'
-                          }`}
-                          title="Edit question text, options, or solution"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          {isEditing ? 'Cancel Edit' : 'Edit'}
-                        </button>
-                        <button
-                          onClick={() => handleRemoveDbQuestion(q.question_uid, q.id)}
+                          onClick={() => handleRemoveVerifiedQuestion(q.question_uid, q.id)}
                           className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-600 hover:text-white border border-rose-300 rounded-lg transition-all shadow-2xs cursor-pointer"
-                          title="Permanently remove this defective question from active database"
+                          title="Remove question from 100% verified vault and quarantine from assessments"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Remove
@@ -1067,216 +2068,169 @@ export function StagingReviewView() {
                       </div>
                     )}
 
-                    {/* INLINE EDIT FORM */}
-                    {isEditing ? (
-                      <div className="bg-slate-50/80 p-4 rounded-xl border border-indigo-200 space-y-4">
-                        <div className="flex items-center justify-between border-b border-indigo-100 pb-2">
-                          <span className="text-xs font-bold text-indigo-900 uppercase tracking-wide flex items-center gap-1.5">
-                            <Edit3 className="h-3.5 w-3.5 text-indigo-600" /> Editing Question #{q.id}
-                          </span>
-                          <span className="text-[11px] text-slate-500">Changes will be saved directly to PostgreSQL</span>
-                        </div>
+                    {/* STEM */}
+                    <div className="text-sm font-medium leading-relaxed text-slate-900 bg-slate-50/60 p-4 rounded-lg border border-slate-100">
+                      <MathSpan text={q.question_text_latex || ''} />
+                    </div>
 
-                        {/* STEM */}
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Question Stem (LaTeX):</label>
-                          <textarea
-                            value={editStem}
-                            onChange={(e) => setEditStem(e.target.value)}
-                            rows={4}
-                            className="w-full text-xs font-mono p-3 rounded-lg border border-slate-300 bg-white text-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none"
-                            placeholder="Question stem with LaTeX $...$"
-                          />
-                          <div className="mt-1 text-[11px] text-slate-400">Live preview:</div>
-                          <div className="p-2 bg-white rounded border border-slate-200 text-xs text-slate-800 whitespace-pre-wrap">
-                            <MathSpan text={editStem} />
-                          </div>
-                        </div>
-
-                        {/* OPTIONS (FOR MCQ) */}
-                        {opts.length > 0 && (
-                          <div className="space-y-2">
-                            <label className="block text-xs font-semibold text-slate-700">Options (LaTeX):</label>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                              {['A', 'B', 'C', 'D'].map((lbl, oIdx) => (
-                                <div key={lbl} className="flex items-center gap-2 bg-white p-2 rounded-lg border border-slate-200">
-                                  <span className={`font-bold text-xs px-2 py-1 rounded shrink-0 ${
-                                    editCorrectOption === lbl ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'
-                                  }`}>
-                                    {lbl}
-                                  </span>
-                                  <input
-                                    type="text"
-                                    value={editOptions[oIdx] || ''}
-                                    onChange={(e) => {
-                                      const next = [...editOptions];
-                                      next[oIdx] = e.target.value;
-                                      setEditOptions(next);
-                                    }}
-                                    className="grow text-xs font-mono bg-transparent outline-none text-slate-800"
-                                    placeholder={`Option ${lbl} text`}
-                                  />
-                                </div>
-                              ))}
-                            </div>
-
-                            {/* CORRECT OPTION SELECTOR */}
-                            <div className="flex items-center gap-3 pt-1">
-                              <label className="text-xs font-semibold text-slate-700">Correct Option:</label>
-                              <div className="flex items-center gap-1.5">
-                                {['A', 'B', 'C', 'D'].map(lbl => (
-                                  <button
-                                    key={lbl}
-                                    type="button"
-                                    onClick={() => setEditCorrectOption(lbl)}
-                                    className={`px-3 py-1 text-xs font-bold rounded-lg border cursor-pointer transition-all ${
-                                      editCorrectOption === lbl
-                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                    }`}
-                                  >
-                                    Option {lbl}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* SOLUTION */}
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Solution / Derivation (LaTeX):</label>
-                          <textarea
-                            value={editSolution}
-                            onChange={(e) => setEditSolution(e.target.value)}
-                            rows={3}
-                            className="w-full text-xs font-mono p-3 rounded-lg border border-slate-300 bg-white text-slate-800 focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none"
-                            placeholder="Step-by-step LaTeX derivation..."
-                          />
-                        </div>
-
-                        {/* ACTION BUTTONS */}
-                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-indigo-100">
-                          <button
-                            onClick={() => setEditingUid(null)}
-                            className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            onClick={() => handleSaveEdit(q.question_uid)}
-                            disabled={savingEdit}
-                            className="flex items-center gap-1 px-4 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs cursor-pointer disabled:opacity-50"
-                          >
-                            <Save className="h-3.5 w-3.5" />
-                            {savingEdit ? 'Saving Changes...' : 'Save & Verify'}
-                          </button>
-                        </div>
+                    {/* DIAGRAM */}
+                    {q.has_diagram && q.diagram_s3_key && (
+                      <div className="p-2 border border-slate-200 rounded-lg max-w-md bg-white">
+                        <img 
+                          src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`} 
+                          alt="Question Diagram" 
+                          className="max-h-60 mx-auto rounded object-contain"
+                          onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                        />
                       </div>
-                    ) : (
-                      <>
-                        {/* QUESTION STEM */}
-                        <div className="text-slate-900 text-sm leading-relaxed whitespace-pre-wrap font-medium">
-                          <MathSpan text={q.question_text_latex} />
-                        </div>
+                    )}
 
-                        {/* DIAGRAM */}
-                        {q.has_diagram && q.diagram_s3_key && (
-                          <div className="my-2">
-                            <img 
-                              src={`http://127.0.0.1:8000/api/v1/images/proxy?key=${encodeURIComponent(q.diagram_s3_key)}`}
-                              alt="Question Figure"
-                              className="max-h-64 object-contain rounded-lg border border-slate-200 p-2 bg-slate-50/50"
-                            />
-                          </div>
-                        )}
+                    {/* OPTIONS (MCQ) OR NUMERICAL TARGET */}
+                    {(() => {
+                      const isNumerical = q.question_type === 'NUMERICAL' || (q.numerical_target !== null && q.numerical_target !== undefined);
+                      const validOpts = (opts || []).filter((o: any) => {
+                        const t = typeof o === 'string' ? o : (o?.text || '');
+                        const img = typeof o === 'object' ? o?.image_s3_key : null;
+                        return t.trim().length > 0 || Boolean(img);
+                      });
+                      const hasValidOpts = validOpts.length > 0;
 
-                        {/* OPTIONS (FOR MCQ) */}
-                        {opts.length > 0 && (
-                          <div className="space-y-1.5 pt-1">
-                            <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1 flex items-center justify-between">
-                              <span>Options (Click to test your answer):</span>
-                              {!isRevealed && !hasAnswered && (
-                                <button
-                                  onClick={() => setDbRevealedAnswers(prev => ({ ...prev, [q.question_uid]: true }))}
-                                  className="text-indigo-600 hover:text-indigo-800 text-[11px] underline cursor-pointer"
-                                >
-                                  Reveal Correct Answer
-                                </button>
+                      if (isNumerical) {
+                        const targetVal = q.numerical_target !== null && q.numerical_target !== undefined ? q.numerical_target : (q.correct_option || 'N/A');
+                        return (
+                          <div className="p-4 bg-emerald-50/60 rounded-xl border border-emerald-200 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5 uppercase tracking-wide">
+                                <Sparkles className="h-4 w-4 text-emerald-600" />
+                                Section B: Numerical Value Question (No A/B/C/D Options in JEE)
+                              </span>
+                              <button
+                                onClick={() => setVvRevealedAnswers(prev => ({ ...prev, [q.question_uid]: !prev[q.question_uid] }))}
+                                className="text-xs text-emerald-700 hover:text-emerald-900 font-semibold cursor-pointer underline lowercase"
+                              >
+                                {isRevealed ? 'Hide Target Value' : 'Reveal Target Value'}
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 pt-1">
+                              <span className="text-xs text-slate-700 font-semibold">Official Numerical Target:</span>
+                              <span className="font-mono font-extrabold text-emerald-800 bg-white px-3.5 py-1 rounded-lg border border-emerald-300 text-base shadow-2xs">
+                                {isRevealed ? `${targetVal} ${q.numerical_tolerance ? `(±${q.numerical_tolerance})` : ''}` : '••••'}
+                              </span>
+                              {isRevealed && (
+                                <span className="text-xs text-emerald-700 font-medium">
+                                  (Candidate types this integer answer in CBT exam)
+                                </span>
                               )}
                             </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                              {opts.map((opt: any, optIdx: number) => {
-                                const optLabel = String.fromCharCode(65 + optIdx);
-                                const isCorrect = (q.correct_option || '').trim().toUpperCase() === optLabel;
-                                const isSelected = userAns === optLabel;
+                          </div>
+                        );
+                      }
 
-                                let cardStyle = 'bg-slate-50/70 border-slate-200 text-slate-800 hover:bg-slate-100/70';
-                                if (isSelected) {
-                                  cardStyle = isCorrect
-                                    ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/20 text-emerald-950 font-bold'
-                                    : 'bg-rose-50 border-rose-400 ring-2 ring-rose-500/20 text-rose-950 font-medium';
-                                } else if (isRevealed || (hasAnswered && isCorrect)) {
-                                  cardStyle = 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold';
-                                }
+                      if (!hasValidOpts) {
+                        return null;
+                      }
 
-                                return (
-                                  <div
-                                    key={optIdx}
-                                    onClick={() => setDbUserAnswers(prev => ({ ...prev, [q.question_uid]: optLabel }))}
-                                    className={`p-3 rounded-lg border text-sm flex items-start gap-2.5 cursor-pointer transition-all ${cardStyle}`}
-                                  >
-                                    <span className={`font-semibold text-xs rounded px-2 py-0.5 border shrink-0 ${
-                                      isSelected && isCorrect ? 'bg-emerald-600 text-white border-emerald-600' :
-                                      isSelected && !isCorrect ? 'bg-rose-600 text-white border-rose-600' :
-                                      (isRevealed || (hasAnswered && isCorrect)) ? 'bg-emerald-600 text-white border-emerald-600' :
-                                      'bg-white text-slate-700 border-slate-200'
-                                    }`}>
-                                      {optLabel}
-                                    </span>
-                                    <div className="grow">
-                                      <MathSpan text={typeof opt === 'string' ? opt : (opt.text || '')} />
-                                    </div>
-                                    {isCorrect && (isRevealed || hasAnswered) && (
-                                      <span className="text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0 flex items-center gap-0.5">
-                                        <Check className="h-3 w-3" /> Correct Key
-                                      </span>
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                            <span>Options (Click to test your answer):</span>
+                            <button
+                              onClick={() => setVvRevealedAnswers(prev => ({ ...prev, [q.question_uid]: !prev[q.question_uid] }))}
+                              className="text-emerald-700 hover:text-emerald-900 cursor-pointer font-bold lowercase tracking-normal"
+                            >
+                              {isRevealed ? 'Hide Correct Answer' : 'Reveal Correct Answer'}
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            {opts.map((opt: any, oIdx: number) => {
+                              const optText = typeof opt === 'string' ? opt : (opt?.text || '');
+                              const optLabel = typeof opt === 'object' && opt?.key ? opt.key : String.fromCharCode(65 + oIdx);
+                              const isCorrect = String(q.correct_option).trim().toUpperCase() === optLabel;
+                              const isSelected = userAns === optLabel;
+
+                              let optStyle = 'border-slate-200 bg-white hover:border-slate-300 text-slate-700';
+                              if (isSelected) {
+                                optStyle = isCorrect
+                                  ? 'border-emerald-500 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-500/30'
+                                  : 'border-rose-500 bg-rose-50 text-rose-900 ring-2 ring-rose-500/30';
+                              } else if (isRevealed && isCorrect) {
+                                optStyle = 'border-emerald-500 bg-emerald-50/70 text-emerald-900 font-semibold';
+                              }
+
+                              return (
+                                <button
+                                  key={oIdx}
+                                  onClick={() => setVvUserAnswers(prev => ({ ...prev, [q.question_uid]: optLabel }))}
+                                  className={`text-left p-3 rounded-lg border text-xs font-medium flex items-start gap-2.5 transition-all cursor-pointer ${optStyle}`}
+                                >
+                                  <span className={`font-mono text-xs font-bold px-2 py-0.5 rounded shrink-0 ${
+                                    isSelected && isCorrect ? 'bg-emerald-600 text-white' :
+                                    isSelected && !isCorrect ? 'bg-rose-600 text-white' :
+                                    isRevealed && isCorrect ? 'bg-emerald-600 text-white' :
+                                    'bg-slate-100 text-slate-600'
+                                  }`}>
+                                    {optLabel}
+                                  </span>
+                                  <div className="flex-1 break-words">
+                                    {optText && <MathSpan text={optText} />}
+                                    {typeof opt === 'object' && opt?.image_s3_key && (
+                                      <img
+                                        src={`${API_BASE}/api/v1/images/${encodeURIComponent(opt.image_s3_key)}/raw`}
+                                        alt={`Option ${optLabel}`}
+                                        className="max-h-24 w-auto rounded border border-slate-200 bg-white p-1 mt-1"
+                                      />
                                     )}
                                   </div>
-                                );
-                              })}
-                            </div>
+                                  {isSelected && (
+                                    isCorrect ? (
+                                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 ml-1" />
+                                    ) : (
+                                      <XCircle className="h-4 w-4 text-rose-600 shrink-0 ml-1" />
+                                    )
+                                  )}
+                                </button>
+                              );
+                            })}
                           </div>
-                        )}
+                        </div>
+                      );
+                    })()}
 
-                        {/* NUMERICAL ANSWER DISPLAY */}
-                        {q.question_type === 'NUMERICAL' && (
-                          <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex items-center justify-between text-xs">
-                            <span className="text-slate-600 font-medium">Numerical Target Value:</span>
-                            <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded border border-emerald-200 text-sm">
-                              {q.correct_option || q.numerical_target || 'N/A'}
-                            </span>
+                    {/* AIR-1 SOLVER PROOF ACCORDION */}
+                    {q.solver_reasoning && (
+                      <div className="pt-2 border-t border-slate-100">
+                        <button
+                          onClick={() => setVvExpandedSolution(prev => ({ ...prev, [`solver_${q.question_uid}`]: !prev[`solver_${q.question_uid}`] }))}
+                          className="flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-900 cursor-pointer"
+                        >
+                          {vvExpandedSolution[`solver_${q.question_uid}`] ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                          <Cpu className="h-3.5 w-3.5 text-sky-600" />
+                          {vvExpandedSolution[`solver_${q.question_uid}`] ? 'Hide AIR-1 Solver Proof & Parity' : 'View AIR-1 Blind Solver Proof & Parity'}
+                        </button>
+                        {vvExpandedSolution[`solver_${q.question_uid}`] && (
+                          <div className="mt-2.5 p-4 bg-sky-50/50 border border-sky-100 rounded-lg text-xs leading-relaxed text-slate-800 whitespace-pre-wrap font-mono">
+                            <MathSpan text={q.solver_reasoning} />
                           </div>
                         )}
+                      </div>
+                    )}
 
-                        {/* SOLUTION ACCORDION */}
-                        {q.solution_text_latex && (
-                          <div className="pt-2 border-t border-slate-100">
-                            <button
-                              onClick={() => setDbExpandedSolution(prev => ({ ...prev, [q.question_uid]: !prev[q.question_uid] }))}
-                              className="flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
-                            >
-                              {dbExpandedSolution[q.question_uid] ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                              {dbExpandedSolution[q.question_uid] ? 'Hide Full Solution & Proof' : 'View Full Solution & Proof'}
-                            </button>
-                            {dbExpandedSolution[q.question_uid] && (
-                              <div className="mt-2.5 p-4 bg-indigo-50/40 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800 whitespace-pre-wrap">
-                                <MathSpan text={q.solution_text_latex} />
-                              </div>
-                            )}
+                    {/* FULL SOLUTION ACCORDION */}
+                    {q.solution_text_latex && (
+                      <div className="pt-2 border-t border-slate-100">
+                        <button
+                          onClick={() => setVvExpandedSolution(prev => ({ ...prev, [q.question_uid]: !prev[q.question_uid] }))}
+                          className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                        >
+                          {vvExpandedSolution[q.question_uid] ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                          {vvExpandedSolution[q.question_uid] ? 'Hide Official Solution' : 'View Official Solution'}
+                        </button>
+                        {vvExpandedSolution[q.question_uid] && (
+                          <div className="mt-2.5 p-4 bg-emerald-50/40 border border-emerald-100 rounded-lg text-xs leading-relaxed text-slate-800 whitespace-pre-wrap">
+                            <MathSpan text={q.solution_text_latex} />
                           </div>
                         )}
-                      </>
+                      </div>
                     )}
                   </div>
                 );
@@ -1285,22 +2239,22 @@ export function StagingReviewView() {
               {/* PAGINATION CONTROLS */}
               <div className="bg-white p-4 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
                 <div className="text-slate-500 font-medium">
-                  Showing {dbPage * dbLimit + 1}–{Math.min(dbTotal, (dbPage + 1) * dbLimit)} of <strong className="text-slate-800">{dbTotal}</strong> questions
+                  Showing {vvPage * vvLimit + 1}–{Math.min(vvTotal, (vvPage + 1) * vvLimit)} of <strong className="text-slate-800">{vvTotal}</strong> verified questions
                 </div>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => { const p = Math.max(0, dbPage - 1); setDbPage(p); fetchDbQuestions(p, dbSubject, dbUnit, dbTopic, dbSearch, dbVerifiedStatus); }}
-                    disabled={dbPage === 0 || dbLoading}
+                    onClick={() => { const p = Math.max(0, vvPage - 1); setVvPage(p); fetchVerifiedQuestions(p, vvSubject, vvMethod, vvSearch); }}
+                    disabled={vvPage === 0 || vvLoading}
                     className="flex items-center gap-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg disabled:opacity-40 cursor-pointer"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" /> Previous
                   </button>
                   <span className="font-mono font-semibold px-2 text-slate-600">
-                    Page {dbPage + 1} of {Math.max(1, Math.ceil(dbTotal / dbLimit))}
+                    Page {vvPage + 1} of {Math.max(1, Math.ceil(vvTotal / vvLimit))}
                   </span>
                   <button
-                    onClick={() => { const p = dbPage + 1; setDbPage(p); fetchDbQuestions(p, dbSubject, dbUnit, dbTopic, dbSearch, dbVerifiedStatus); }}
-                    disabled={(dbPage + 1) * dbLimit >= dbTotal || dbLoading}
+                    onClick={() => { const p = vvPage + 1; setVvPage(p); fetchVerifiedQuestions(p, vvSubject, vvMethod, vvSearch); }}
+                    disabled={(vvPage + 1) * vvLimit >= vvTotal || vvLoading}
                     className="flex items-center gap-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg disabled:opacity-40 cursor-pointer"
                   >
                     Next <ChevronRight className="h-3.5 w-3.5" />

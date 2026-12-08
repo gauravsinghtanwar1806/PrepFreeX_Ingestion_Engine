@@ -73,28 +73,150 @@ interface ReviewItem {
   explanation: string;
 }
 
-function MatchingTable({ listI, listII }: { listI?: Array<{ item_id: string; label: string; content: string }>; listII?: Array<{ item_id: string; label: string; content: string }> }) {
+interface ParsedMatch {
+  intro: string;
+  titleI: string;
+  titleII: string;
+  listI: Array<{ label: string; content: string }>;
+  listII: Array<{ label: string; content: string }>;
+  outro: string;
+}
+
+function parseMatchingQuestion(text: string): ParsedMatch | null {
+  if (!text) return null;
+
+  // Case 1: Pipe-separated format:
+  // List-I (Header) | List-II (Header)
+  // (A) Item 1 | (I) Item 2
+  const pipeMatch = text.match(/(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I[^\n\|]*)\|\s*(LIST\s*[-–—:]*\s*II[^\n]*)([\s\S]*)/i);
+  if (pipeMatch && pipeMatch.index !== undefined) {
+    const intro = text.slice(0, pipeMatch.index).trim();
+    const h1 = pipeMatch[1].trim();
+    const h2 = pipeMatch[2].trim();
+    const lines = pipeMatch[3].trim().split('\n');
+    const itemsI: Array<{ label: string; content: string }> = [];
+    const itemsII: Array<{ label: string; content: string }> = [];
+    const outroLines: string[] = [];
+    let isOutro = false;
+    for (const l of lines) {
+      const lStr = l.trim();
+      if (!lStr) continue;
+      if (/Choose the correct/i.test(lStr)) isOutro = true;
+      if (isOutro) {
+        outroLines.push(lStr);
+        continue;
+      }
+      if (lStr.includes('|')) {
+        const parts = lStr.split('|');
+        const m1 = parts[0].trim().match(/\(?([A-E])\)?\.?\s*(.*)/);
+        const m2 = parts[1].trim().match(/\(?([IVXivx0-9]+)\)?\.?\s*(.*)/);
+        if (m1 && m2) {
+          itemsI.push({ label: m1[1].toUpperCase(), content: m1[2].trim() });
+          itemsII.push({ label: m2[1].toUpperCase(), content: m2[2].trim() });
+        }
+      }
+    }
+    if (itemsI.length > 0 && itemsII.length > 0) {
+      return {
+        intro,
+        titleI: h1,
+        titleII: h2,
+        listI: itemsI,
+        listII: itemsII,
+        outro: outroLines.join('\n')
+      };
+    }
+  }
+
+  // Case 2: Stacked List-I and List-II format
+  const pattern = /(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I\b[^\n]*)([\s\S]*?)(LIST\s*[-–—:]*\s*II\b[^\n]*)([\s\S]*)/i;
+  const m = text.match(pattern);
+  if (!m || m.index === undefined) return null;
+
+  const intro = text.slice(0, m.index).trim();
+  const listIHeader = m[1].trim();
+  const listIRaw = m[2].trim();
+  const listIIHeader = m[3].trim();
+  const rest = m[4].trim();
+
+  let listIIRaw = rest;
+  let outro = '';
+  const outroMatch = rest.match(/(\n\s*(?:Choose the correct answer|Choose the correct option)[^\n]*)/i);
+  if (outroMatch && outroMatch.index !== undefined) {
+    listIIRaw = rest.slice(0, outroMatch.index).trim();
+    outro = rest.slice(outroMatch.index).trim();
+  }
+
+  const itemsI: Array<{ label: string; content: string }> = [];
+  const regexI = /(?:^|\n)\s*(?:\(?([A-E])\)?\.?)\s+([^\n]+)/g;
+  let matchI;
+  while ((matchI = regexI.exec(listIRaw)) !== null) {
+    itemsI.push({ label: matchI[1].toUpperCase(), content: matchI[2].trim() });
+  }
+
+  const itemsII: Array<{ label: string; content: string }> = [];
+  const regexII = /(?:^|\n)\s*(?:\(?([IVXivx0-9]+)\)?\.?)\s+([^\n]+)/g;
+  let matchII;
+  while ((matchII = regexII.exec(listIIRaw)) !== null) {
+    itemsII.push({ label: matchII[1].toUpperCase(), content: matchII[2].trim() });
+  }
+
+  if (itemsI.length >= 2 && itemsII.length >= 2) {
+    return {
+      intro,
+      titleI: listIHeader,
+      titleII: listIIHeader,
+      listI: itemsI,
+      listII: itemsII,
+      outro
+    };
+  }
+
+  return null;
+}
+
+function MatchingTable({
+  listI,
+  listII,
+  titleI = 'List — I',
+  titleII = 'List — II'
+}: {
+  listI?: Array<{ item_id?: string; label: string; content: string }>;
+  listII?: Array<{ item_id?: string; label: string; content: string }>;
+  titleI?: string;
+  titleII?: string;
+}) {
   if (!listI || listI.length === 0 || !listII || listII.length === 0) return null;
   return (
-    <div className="matching-table-wrap my-4 border border-slate-200 rounded-lg overflow-hidden bg-white shadow-xs">
-      <div className="grid grid-cols-2 bg-slate-100 text-slate-700 font-semibold text-xs uppercase px-4 py-2 border-b border-slate-200">
-        <div>List — I</div>
-        <div>List — II</div>
+    <div className="matching-table-wrap my-4 border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
+      <div className="grid grid-cols-2 bg-slate-100/80 text-slate-700 font-bold text-xs uppercase px-4 py-2.5 border-b border-slate-200 tracking-wide">
+        <div className="flex items-center gap-1.5">
+          <span className="w-2 h-2 rounded-full bg-indigo-500" />
+          <span>{titleI}</span>
+        </div>
+        <div className="flex items-center gap-1.5 pl-3 border-l border-slate-200">
+          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+          <span>{titleII}</span>
+        </div>
       </div>
       <div className="divide-y divide-slate-100 text-sm">
         {listI.map((itemI, idx) => {
           const itemII = listII[idx];
           return (
-            <div key={idx} className="grid grid-cols-2 px-4 py-2.5 items-center hover:bg-slate-50/50">
+            <div key={idx} className="grid grid-cols-2 px-4 py-2.5 items-center hover:bg-slate-50/60 transition-colors">
               <div className="pr-3 flex items-baseline">
-                <span className="font-semibold text-indigo-600 mr-2 shrink-0">({itemI.label})</span>
-                <span className="text-slate-800"><MathText>{itemI.content}</MathText></span>
+                <span className="inline-flex items-center justify-center min-w-[22px] px-1 h-5 rounded-md font-bold text-xs text-indigo-700 bg-indigo-50 mr-2.5 shrink-0 border border-indigo-200/50">
+                  {itemI.label}
+                </span>
+                <span className="text-slate-800 font-medium leading-relaxed"><MathText>{itemI.content}</MathText></span>
               </div>
               <div className="pl-3 border-l border-slate-200 flex items-baseline">
                 {itemII && (
                   <>
-                    <span className="font-semibold text-emerald-600 mr-2 shrink-0">({itemII.label})</span>
-                    <span className="text-slate-800"><MathText>{itemII.content}</MathText></span>
+                    <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 h-5 rounded-md font-bold text-xs text-emerald-700 bg-emerald-50 mr-2.5 shrink-0 border border-emerald-200/50">
+                      {itemII.label}
+                    </span>
+                    <span className="text-slate-800 font-medium leading-relaxed"><MathText>{itemII.content}</MathText></span>
                   </>
                 )}
               </div>
@@ -102,6 +224,59 @@ function MatchingTable({ listI, listII }: { listI?: Array<{ item_id: string; lab
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function QuestionBody({
+  text,
+  listI,
+  listII,
+  className = ''
+}: {
+  text: string;
+  listI?: Array<{ item_id?: string; label: string; content: string }>;
+  listII?: Array<{ item_id?: string; label: string; content: string }>;
+  className?: string;
+}) {
+  // If structured listI and listII are already passed:
+  if (listI && listI.length > 0 && listII && listII.length > 0) {
+    return (
+      <div className={className}>
+        <div className="whitespace-pre-line leading-relaxed mb-2 font-medium text-slate-900"><MathText>{text}</MathText></div>
+        <MatchingTable listI={listI} listII={listII} />
+      </div>
+    );
+  }
+
+  // Parse dynamically from text if it's a match-the-list question
+  const match = parseMatchingQuestion(text);
+  if (match) {
+    return (
+      <div className={className}>
+        {match.intro && (
+          <p className="whitespace-pre-line leading-relaxed font-semibold text-slate-900 mb-2">
+            <MathText>{match.intro}</MathText>
+          </p>
+        )}
+        <MatchingTable
+          listI={match.listI}
+          listII={match.listII}
+          titleI={match.titleI}
+          titleII={match.titleII}
+        />
+        {match.outro && (
+          <p className="whitespace-pre-line leading-relaxed text-sm text-slate-600 mt-3 font-medium">
+            <MathText>{match.outro}</MathText>
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={`whitespace-pre-line leading-relaxed ${className}`}>
+      <MathText>{text}</MathText>
     </div>
   );
 }
@@ -115,7 +290,7 @@ function MathText({ children, className = '' }: { children: any; className?: str
     if (!rawText || typeof rawText !== 'string') return '';
     let t = rawText.replace(/\\n/g, '\n');
     // Format multi-statement lists (Statements A-E) onto clean, readable separate lines
-    t = t.replace(/([:.]\s*|\s+)([A-E])\.\s+/g, '\n\n$2. ');
+    t = t.replace(/([:.]\s*|\s+)([A-E])\.\s+/g, '\n$2. ');
     // Format concluding instructions onto clean separate line
     t = t.replace(/(\s*)(Choose the correct answer[^\n]*)/i, '\n\n$2');
     return t.trim();
@@ -157,11 +332,11 @@ function MathText({ children, className = '' }: { children: any; className?: str
 
         if (isMath) {
           try {
-            // Repair common unclosed braces in fractions before KaTeX rendering
+            // Repair common unclosed braces in fractions before KaTeX rendering (only for simple numbers, never breaking subscripts)
             const cleanMath = math
               .replace(/\\frac\{(\\text\{[^{}]+\})\{/g, '\\frac{$1}{')
               .replace(/\\frac\{([0-9.]+\\text\{[^{}]+\})\{/g, '\\frac{$1}{')
-              .replace(/\\frac\{([A-Za-z0-9_]+)\{/g, '\\frac{$1}{');
+              .replace(/\\frac\{([0-9.]+)\{/g, '\\frac{$1}{');
 
             return (
               <span
@@ -682,7 +857,7 @@ export default function PrepFreeXApp() {
     setGeneratingProgress(10);
     setGeneratingStage(0);
     setIsSubmitting(true);
-    setToast('Synthesizing fresh question variations with Groq...');
+    setToast('Loading authentic questions directly from verified database...');
 
     try {
       let qCount = 5;
@@ -750,7 +925,7 @@ export default function PrepFreeXApp() {
       setShowSubmitModal(false);
       setMobilePalette(false);
       setView('Assessments');
-      setToast(`Assessment ready: ${qData.questions.length} questions loaded with fresh variants.`);
+      setToast(`Assessment ready: ${qData.questions.length} verified questions loaded from database.`);
     } catch (err: any) {
       setToast(`Could not start assessment: ${err.message || 'Error'}`);
     } finally {
@@ -835,18 +1010,22 @@ export default function PrepFreeXApp() {
   const openAssessment = (kind: AssessmentKind) => {
     setModal(kind);
     const currSubj = subject || 'Physics';
-    const defaults = getDefaultChapters(currSubj);
-    if (defaults && defaults.length > 0) {
-      setChapterList(defaults);
-      const currChap = defaults.some(c => c.unit_code === chapter) ? chapter : defaults[0].unit_code;
-      setChapter(currChap);
-      const defaultTops = getDefaultTopics(currChap);
-      if (defaultTops && defaultTops.length > 0) {
-        setTopicList(defaultTops);
-        const topValid = defaultTops.some(t => t.topic_code === topic);
-        setTopic(topValid ? topic : defaultTops[0].topic_code);
+    const currChap = chapter || getDefaultChapters(currSubj)[0]?.unit_code || 'PHYS_U01';
+
+    apiClient.getChapters(currSubj).then((chaps) => {
+      if (chaps && chaps.length > 0) {
+        setChapterList(chaps);
+        const validChap = chaps.some(c => c.unit_code === currChap) ? currChap : chaps[0].unit_code;
+        setChapter(validChap);
       }
-    }
+    }).catch(() => {});
+
+    apiClient.getTopics(currChap).then((tops) => {
+      if (tops && tops.length > 0) {
+        setTopicList(tops);
+        setTopic(prev => tops.some(t => t.topic_code === prev) ? prev : tops[0].topic_code);
+      }
+    }).catch(() => {});
   };
 
   const formatTime = (secs: number) => {
@@ -1008,12 +1187,13 @@ export default function PrepFreeXApp() {
                   {currentQuestion.type === 'numerical' ? 'SECTION B · NUMERICAL VALUE' : 'SECTION A · SINGLE CORRECT MCQ'}
                 </span>
               </div>
-              <p className="question-text whitespace-pre-line leading-relaxed">
-                <MathText>{currentQuestion.text}</MathText>
-              </p>
-
-              {/* Match-the-Following structured two-column display */}
-              <MatchingTable listI={currentQuestion.list_i} listII={currentQuestion.list_ii} />
+              <div className="question-text">
+                <QuestionBody
+                  text={currentQuestion.text}
+                  listI={currentQuestion.list_i}
+                  listII={currentQuestion.list_ii}
+                />
+              </div>
 
               {/* Render verified diagram from MinIO via safe backend route */}
               {currentQuestion.has_diagram && (
@@ -1045,7 +1225,8 @@ export default function PrepFreeXApp() {
               ) : (
                 <div className="options-list">
                   {(currentQuestion.options || ['A', 'B', 'C', 'D']).map((option: any, i: number) => {
-                    const optText = typeof option === 'string' ? option : (option?.text || option?.value || String(option ?? ''));
+                      const optText = typeof option === 'string' ? option : (option?.text || option?.value || String(option ?? ''));
+                    const optImg = currentQuestion.option_images?.[i] || (typeof option === 'object' ? option?.image_s3_key : null);
                     const optKey = String.fromCharCode(65 + i);
                     const chosen = answers[questionIndex] === optKey;
                     return (
@@ -1056,7 +1237,14 @@ export default function PrepFreeXApp() {
                       >
                         <span className="option-letter">{optKey}</span>
                         <span className="option-text">
-                          <MathText>{optText}</MathText>
+                          {optText && <MathText>{optText}</MathText>}
+                          {optImg && (
+                            <img
+                              src={apiClient.getDiagramUrl(optImg)}
+                              alt={`Option ${optKey}`}
+                              className="max-h-28 w-auto rounded border border-slate-200 bg-white p-1 mt-1"
+                            />
+                          )}
                         </span>
                         {chosen && <Check size={17} />}
                       </button>
@@ -1843,89 +2031,143 @@ export default function PrepFreeXApp() {
         </button>
       )}
 
-      {examResults && (
-        <div className="result-banner">
-          <div className="result-score-ring">
-            <div>
-              <strong>{examResults.accuracy || 0}</strong>
-              <span>%</span>
-            </div>
-          </div>
-          <div className="result-summary">
-            <span className="result-kicker">
-              <CheckCircle2 size={15} /> SCORED BY PREPFREEX ENGINE
-            </span>
-            <h2>{examResults.title || 'Assessment Evaluated'}</h2>
-            <p>
-              Scored: <strong>{examResults.total_score}</strong> out of {examResults.max_marks} marks.
-            </p>
-          </div>
-          <button
-            className="button result-review"
-            onClick={() => document.getElementById('answer-review')?.scrollIntoView({ behavior: 'smooth' })}
-          >
-            Review solutions
-            <ArrowRight size={15} />
-          </button>
-        </div>
-      )}
+      {examResults && (() => {
+        const scorePct = examResults.percentage !== undefined 
+          ? Math.round(examResults.percentage)
+          : (examResults.max_marks > 0 ? Math.round((examResults.total_score / examResults.max_marks) * 100) : 0);
+        const dynamicDeg = Math.max(0, Math.min(100, scorePct)) * 3.6;
 
-      {examResults && (
-        <div className="result-stats">
-          <div>
-            <span>Score</span>
-            <strong>
-              {examResults.total_score} <small>/ {examResults.max_marks}</small>
-            </strong>
-          </div>
-          <div>
-            <span>Correct answers</span>
-            <strong className="green-text">{examResults.correct}</strong>
-          </div>
-          <div>
-            <span>Incorrect answers</span>
-            <strong className="red-text">{examResults.incorrect}</strong>
-          </div>
-          <div>
-            <span>Unattempted</span>
-            <strong>{examResults.unattempted}</strong>
-          </div>
-          <div>
-            <span>Accuracy</span>
-            <strong>{examResults.accuracy}%</strong>
-          </div>
-        </div>
-      )}
-
-      {examResults?.subject_breakdown && examResults.subject_breakdown.length > 0 && (
-        <>
-          <div className="section-title-row">
-            <div>
-              <h2>Subject performance</h2>
-              <p>Breakdown across tested subjects.</p>
-            </div>
-          </div>
-          <div className="result-subjects">
-            {examResults.subject_breakdown.map((s: any) => (
-              <div className="content-card result-subject" key={s.name}>
-                <div className="subject-row-top">
-                  <span>
-                    <i className={`subject-dot ${subjectColor[s.name] || 'violet'}`} />
-                    {s.name}
+        return (
+          <>
+            <div className="result-banner">
+              <div
+                className="result-score-ring"
+                style={{
+                  background: `conic-gradient(#4f46e5 0deg ${dynamicDeg}deg, #dcdef5 ${dynamicDeg}deg)`
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1 }}>
+                  <strong>{Math.max(0, scorePct)}%</strong>
+                  <span style={{ fontSize: '8px', fontWeight: 700, letterSpacing: '0.5px', color: '#4f46e5', textTransform: 'uppercase', marginTop: '2px' }}>
+                    Score
                   </span>
-                  <strong>{s.accuracy}%</strong>
                 </div>
-                <div className="subject-track">
-                  <i style={{ width: `${s.accuracy}%`, background: '#8b5cf6' }} />
-                </div>
-                <small>
-                  {s.correct} of {s.attempted} correct ({s.marks > 0 ? `+${s.marks}` : s.marks} marks)
+              </div>
+              <div className="result-summary">
+                <span className="result-kicker">
+                  <CheckCircle2 size={15} /> SCORED BY PREPFREEX ENGINE
+                </span>
+                <h2>{examResults.title || 'Assessment Evaluated'}</h2>
+                <p>
+                  Scored: <strong>{examResults.total_score}</strong> out of {examResults.max_marks} marks ({Math.max(0, scorePct)}%).
+                  <span className="ml-2 text-slate-400">·</span>
+                  <span className="ml-2 text-slate-600 font-medium">Accuracy: <strong>{examResults.accuracy}%</strong> ({examResults.correct}/{examResults.attempted || (examResults.correct + examResults.incorrect)} attempted)</span>
+                </p>
+              </div>
+              <button
+                className="button result-review"
+                onClick={() => document.getElementById('answer-review')?.scrollIntoView({ behavior: 'smooth' })}
+              >
+                Review solutions
+                <ArrowRight size={15} />
+              </button>
+            </div>
+
+            <div className="result-stats">
+              <div>
+                <span>Score</span>
+                <strong>
+                  {examResults.total_score} <small>/ {examResults.max_marks}</small>
+                </strong>
+                <small className="text-[10px] text-slate-400 font-medium">
+                  {Math.max(0, scorePct)}% score
                 </small>
               </div>
-            ))}
-          </div>
-        </>
-      )}
+              <div>
+                <span>Correct answers</span>
+                <strong className="green-text">
+                  {examResults.correct}{' '}
+                  <small className="text-[10px] font-semibold text-emerald-600">
+                    (+{examResults.correct * 4})
+                  </small>
+                </strong>
+                <small className="text-[10px] text-slate-400 font-medium">
+                  +4 marks each
+                </small>
+              </div>
+              <div>
+                <span>Incorrect answers</span>
+                <strong className="red-text">
+                  {examResults.incorrect}{' '}
+                  <small className="text-[10px] font-semibold text-rose-500">
+                    (-{examResults.incorrect})
+                  </small>
+                </strong>
+                <small className="text-[10px] text-slate-400 font-medium">
+                  -1 negative marking
+                </small>
+              </div>
+              <div>
+                <span>Unattempted</span>
+                <strong>{examResults.unattempted}</strong>
+                <small className="text-[10px] text-slate-400 font-medium">
+                  0 marks
+                </small>
+              </div>
+              <div>
+                <span>Accuracy</span>
+                <strong>{examResults.accuracy}%</strong>
+                <small className="text-[10px] text-slate-400 font-medium">
+                  {examResults.correct} of {examResults.attempted || (examResults.correct + examResults.incorrect)} attempted
+                </small>
+              </div>
+            </div>
+
+            {examResults?.subject_breakdown && examResults.subject_breakdown.length > 0 && (
+              <>
+                <div className="section-title-row">
+                  <div>
+                    <h2>Subject performance</h2>
+                    <p>Breakdown across tested subjects.</p>
+                  </div>
+                </div>
+                <div className="result-subjects">
+                  {examResults.subject_breakdown.map((s: any) => {
+                    const subjTotal = s.total || examResults.total_questions || 20;
+                    const subjMarks = s.marks !== undefined ? s.marks : examResults.total_score;
+                    const subjMax = s.max_marks || (subjTotal * 4);
+                    const subjScorePct = subjMax > 0 ? Math.round((subjMarks / subjMax) * 100) : 0;
+                    return (
+                      <div className="content-card result-subject" key={s.name}>
+                        <div className="subject-row-top">
+                          <span>
+                            <i className={`subject-dot ${subjectColor[s.name] || 'violet'}`} />
+                            {s.name}
+                          </span>
+                          <strong>
+                            {subjMarks > 0 ? `+${subjMarks}` : subjMarks} / {subjMax} marks ({Math.max(0, subjScorePct)}%)
+                          </strong>
+                        </div>
+                        <div className="subject-track">
+                          <i style={{ width: `${Math.max(0, Math.min(100, subjScorePct))}%`, background: '#8b5cf6' }} />
+                        </div>
+                        <div className="flex justify-between items-center text-[11px] text-slate-500 mt-2">
+                          <span>
+                            <strong>{s.correct}</strong> of {subjTotal} questions correct
+                          </span>
+                          <span>
+                            Accuracy: <strong>{s.accuracy}%</strong> ({s.attempted} attempted)
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </>
+        );
+      })()}
 
       <div className="section-title-row" id="answer-review">
         <div>
@@ -1962,11 +2204,12 @@ export default function PrepFreeXApp() {
                   </span>
                 )}
               </div>
-              <p className="whitespace-pre-line leading-relaxed my-2">
-                <MathText>{q.text}</MathText>
-              </p>
-              {/* Match-the-Following structured display in review */}
-              <MatchingTable listI={q.list_i} listII={q.list_ii} />
+              <QuestionBody
+                text={q.text}
+                listI={q.list_i}
+                listII={q.list_ii}
+                className="my-2"
+              />
               <div className="answer-given">
                 <strong>Your answer:</strong>{' '}
                 <span className={q.is_correct ? 'text-emerald-700 font-medium' : 'text-rose-600 font-medium'}>
@@ -2427,7 +2670,14 @@ export default function PrepFreeXApp() {
                               {optLetter}
                             </span>
                             <span className="flex-1">
-                              <MathText>{opt}</MathText>
+                              {opt && <MathText>{opt}</MathText>}
+                              {q.option_images?.[optIdx] && (
+                                <img
+                                  src={apiClient.getDiagramUrl(q.option_images[optIdx])}
+                                  alt={`Option ${optLetter}`}
+                                  className="max-h-24 w-auto rounded border border-slate-200 bg-white p-1 mt-1"
+                                />
+                              )}
                             </span>
                             {userAnswer && isCorrect && (
                               <CheckCircle2 size={16} className="text-emerald-600 shrink-0 ml-2 mt-0.5" />
@@ -2769,39 +3019,39 @@ export default function PrepFreeXApp() {
               </div>
             </div>
 
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 mb-3">
-              <span className="w-2 h-2 rounded-full bg-indigo-600 animate-ping" />
-              Groq AI Synthesis Active
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 mb-3">
+              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-ping" />
+              100% Verified Vault Active
             </div>
 
             <h2 className="text-xl font-bold text-slate-900 mb-1">
-              Generating Fresh Variations
+              Loading Authentic Exam Questions
             </h2>
             <p className="text-xs text-slate-500 max-w-sm mx-auto mb-4">
-              Groq is mutating numerical values, solving new derivations, and assembling distractor options for {generatingTestType}.
+              Querying and allocating verified questions directly from the master database pool for {generatingTestType}.
             </p>
 
             {/* Live Timer & Percentage */}
             <div className="flex items-center justify-between text-xs font-medium text-slate-600 px-1 mb-1">
               <span className="inline-flex items-center gap-1.5 text-slate-700">
-                <Clock3 size={13} className="text-indigo-600" />
+                <Clock3 size={13} className="text-emerald-600" />
                 Elapsed: <strong>00:{generatingElapsed < 10 ? `0${generatingElapsed}` : generatingElapsed}s</strong>
               </span>
-              <span className="font-semibold text-indigo-600">{Math.round(generatingProgress)}%</span>
+              <span className="font-semibold text-emerald-600">{Math.round(generatingProgress)}%</span>
             </div>
 
             {/* Progress Bar */}
             <div className="ai-progress-track">
-              <div className="ai-progress-bar" style={{ width: `${generatingProgress}%` }} />
+              <div className="ai-progress-bar !bg-emerald-600" style={{ width: `${generatingProgress}%` }} />
             </div>
 
             {/* 4 Progression Steps */}
             <div className="space-y-1.5 my-4">
               {[
-                { stage: 0, text: 'Selecting canonical questions from verified database pool', icon: Layers3 },
-                { stage: 1, text: 'Mutating numerical parameters & solving step-by-step', icon: Sparkles },
-                { stage: 2, text: 'Recalculating correct options & validating distractors', icon: CheckCircle2 },
-                { stage: 3, text: 'Wrapping LaTeX formulas & preparing test environment', icon: Zap },
+                { stage: 0, text: 'Querying 100% verified questions vault', icon: Layers3 },
+                { stage: 1, text: 'Allocating canonical questions matching syllabus taxonomy', icon: Sparkles },
+                { stage: 2, text: 'Validating official answer keys & solution steps', icon: CheckCircle2 },
+                { stage: 3, text: 'Preparing authoritative exam environment', icon: Zap },
               ].map((step) => {
                 const Icon = step.icon;
                 const isDone = generatingStage > step.stage || generatingProgress === 100;
@@ -2814,7 +3064,7 @@ export default function PrepFreeXApp() {
                     {isDone ? (
                       <Check size={14} className="text-emerald-600 flex-shrink-0" />
                     ) : isActive ? (
-                      <Icon size={14} className="text-indigo-600 animate-pulse flex-shrink-0" />
+                      <Icon size={14} className="text-emerald-600 animate-pulse flex-shrink-0" />
                     ) : (
                       <div className="w-3.5 h-3.5 rounded-full border border-slate-300 flex-shrink-0" />
                     )}
@@ -2825,7 +3075,7 @@ export default function PrepFreeXApp() {
             </div>
 
             <p className="text-[11px] text-slate-400 mt-4 border-t border-slate-100 pt-3">
-              ⚡ <em>Every assessment receives fresh numerical variations so you never practice the exact same question twice.</em>
+              🛡️ <em>Every question is loaded directly from the verified database pool with zero AI modifications.</em>
             </p>
           </div>
         </div>

@@ -117,6 +117,21 @@ def validate_extracted_question(
     if stem_md.count("$") % 2 != 0:
         errors.append(f"{prefix}: unbalanced dollar delimiters in stem_md")
 
+    # Guard against LLM chain-of-thought monologue leaks
+    for pat in (
+        r"reconstruct\s+based\s+on",
+        r"without\s+the\s+full\s+stem",
+        r"let'?s\s+reconstruct",
+        r"let'?s\s+assume\s+the\s+question",
+        r"no,\s+the\s+solution\s+(mentions|says|states)",
+        r"question\s+likely\s+asks",
+        r"i\s+will\s+infer",
+        r"given\s+the\s+solution\s+output",
+    ):
+        if re.search(pat, stem_md, re.IGNORECASE):
+            errors.append(f"{prefix}: LLM internal reasoning/monologue leaked into question stem")
+            break
+
     expl_md = getattr(q, "explanation_md", None)
     if expl_md and expl_md.count("$") % 2 != 0:
         errors.append(f"{prefix}: unbalanced dollar delimiters in explanation_md")

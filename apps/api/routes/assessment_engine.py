@@ -152,6 +152,55 @@ def clean_student_display_stem(text: Optional[str]) -> str:
     return cleaned
 
 
+def extract_matching_lists(text: Optional[str]) -> Optional[dict]:
+    """Detects and parses Match List-I with List-II questions into structured columns."""
+    if not text:
+        return None
+
+    # Case 1: Pipe-separated format: List-I (...) | List-II (...)
+    pipe_match = re.search(r"(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I[^\n\|]*)\|\s*(LIST\s*[-–—:]*\s*II[^\n]*)([\s\S]*)", text, re.IGNORECASE)
+    if pipe_match:
+        intro = text[:pipe_match.start(1)].strip()
+        lines = pipe_match.group(3).strip().split("\n")
+        items_i = []
+        items_ii = []
+        for l in lines:
+            l_str = l.strip()
+            if not l_str or re.search(r"Choose the correct", l_str, re.IGNORECASE):
+                continue
+            if "|" in l_str:
+                parts = l_str.split("|", 1)
+                m1 = re.search(r"\(?([A-E])\)?\.?\s*(.*)", parts[0].strip())
+                m2 = re.search(r"\(?([IVXivx0-9]+)\)?\.?\s*(.*)", parts[1].strip())
+                if m1 and m2:
+                    items_i.append({"label": m1.group(1).upper(), "content": m1.group(2).strip()})
+                    items_ii.append({"label": m2.group(1).upper(), "content": m2.group(2).strip()})
+        if items_i and items_ii:
+            return {"intro": intro, "list_i": items_i, "list_ii": items_ii}
+
+    # Case 2: Stacked List-I and List-II format
+    pattern = r"(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I\b[^\n]*)([\s\S]*?)(LIST\s*[-–—:]*\s*II\b[^\n]*)([\s\S]*)"
+    m = re.search(pattern, text, re.IGNORECASE)
+    if not m:
+        return None
+    intro = text[:m.start(1)].strip()
+    list_i_raw = m.group(2).strip()
+    rest = m.group(4).strip()
+    outro_match = re.search(r"(\n\s*(?:Choose the correct answer|Choose the correct option)[^\n]*)", rest, re.IGNORECASE)
+    list_ii_raw = rest[:outro_match.start(1)].strip() if outro_match else rest
+
+    items_i = re.findall(r"(?:^|\n)\s*(?:\(?([A-E])\)?\.?)\s+([^\n]+)", list_i_raw)
+    items_ii = re.findall(r"(?:^|\n)\s*(?:\(?([IVXivx0-9]+)\)?\.?)\s+([^\n]+)", list_ii_raw)
+
+    if len(items_i) >= 2 and len(items_ii) >= 2:
+        return {
+            "intro": intro,
+            "list_i": [{"label": it[0].upper(), "content": it[1].strip()} for it in items_i],
+            "list_ii": [{"label": it[0].upper(), "content": it[1].strip()} for it in items_ii]
+        }
+    return None
+
+
 def sanitize_latex_explanation(text: Optional[str]) -> str:
     """Repairs unclosed braces in fractions, bare LaTeX commands, and formats solution steps."""
     if not text:
@@ -248,6 +297,16 @@ def sanitize_latex_explanation(text: Optional[str]) -> str:
     return s
 
 
+def extract_option_images(raw_opts) -> list[Optional[str]]:
+    if not raw_opts:
+        return []
+    if isinstance(raw_opts, str):
+        try:
+            raw_opts = json.loads(raw_opts)
+        except Exception:
+            return []
+    return [o.get("image_s3_key") if isinstance(o, dict) else None for o in raw_opts]
+
 def normalize_options(raw_opts) -> list[str]:
     """Ensures options list is always a clean list of text strings."""
     if isinstance(raw_opts, str):
@@ -272,8 +331,6 @@ def normalize_options(raw_opts) -> list[str]:
             text_str = re.sub(r'\bPage\s*(?:No\.?)?\s*\d+\s*(?:/\s*\d+)?\b', '', text_str, flags=re.IGNORECASE).strip()
             clean_opts.append(text_str)
             
-    if not clean_opts:
-        return ["Option A", "Option B", "Option C", "Option D"]
     return clean_opts
 
 
@@ -317,9 +374,10 @@ def preview_assessment(req: CreateAssessmentRequest):
             if not req.topic_code:
                 raise HTTPException(status_code=400, detail="Topic code is required for Topic Practice.")
             cur.execute("""
-                SELECT count(*) as total, count(*) filter (where question_type = 'SINGLE_CHOICE') as mcq
-                FROM public.completed_questions
-                WHERE primary_topic_code = %s AND assessment_status = 'ELIGIBLE';
+                SELECT count(*) as total, count(*) filter (where q.question_type = 'SINGLE_CHOICE') as mcq
+                FROM public.completed_questions q
+                WHERE q.primary_topic_code = %s AND q.assessment_status = 'ELIGIBLE'
+                  AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid);
             """, (req.topic_code,))
             res = cur.fetchone()
             available = res["total"]
@@ -330,7 +388,8 @@ def preview_assessment(req: CreateAssessmentRequest):
                 SELECT count(*) as total
                 FROM public.completed_questions q
                 JOIN public.chapters c ON c.unit_code = q.unit_code
-                WHERE (c.unit_code = %s OR c.chapter_name = %s) AND q.assessment_status = 'ELIGIBLE';
+                WHERE (c.unit_code = %s OR c.chapter_name = %s) AND q.assessment_status = 'ELIGIBLE'
+                  AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid);
             """, (req.chapter_code, req.chapter_code))
             available = cur.fetchone()["total"]
             expected_count = 20
@@ -340,24 +399,27 @@ def preview_assessment(req: CreateAssessmentRequest):
                 expected_count = len(req.selected_topics) * 5
                 cur.execute("""
                     SELECT count(*) as total
-                    FROM public.completed_questions
-                    WHERE primary_topic_code = ANY(%s) AND assessment_status = 'ELIGIBLE';
+                    FROM public.completed_questions q
+                    WHERE q.primary_topic_code = ANY(%s) AND q.assessment_status = 'ELIGIBLE'
+                      AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid);
                 """, (req.selected_topics,))
                 available = cur.fetchone()["total"]
             elif req.selected_chapters:
                 expected_count = len(req.selected_chapters) * 20
                 cur.execute("""
                     SELECT count(*) as total
-                    FROM public.completed_questions
-                    WHERE unit_code = ANY(%s) AND assessment_status = 'ELIGIBLE';
+                    FROM public.completed_questions q
+                    WHERE q.unit_code = ANY(%s) AND q.assessment_status = 'ELIGIBLE'
+                      AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid);
                 """, (req.selected_chapters,))
                 available = cur.fetchone()["total"]
             else:
                 expected_count = req.question_count or 20
                 cur.execute("""
                     SELECT count(*) as total
-                    FROM public.completed_questions
-                    WHERE subject = %s AND assessment_status = 'ELIGIBLE';
+                    FROM public.completed_questions q
+                    WHERE q.subject = %s AND q.assessment_status = 'ELIGIBLE'
+                      AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid);
                 """, (req.subject.upper(),))
                 available = cur.fetchone()["total"]
             duration = req.duration_minutes or int(expected_count * 2.5)
@@ -368,8 +430,9 @@ def preview_assessment(req: CreateAssessmentRequest):
         elif req.assessment_type == "Sectional Assessment":
             cur.execute("""
                 SELECT count(*) as total
-                FROM public.completed_questions
-                WHERE subject = %s AND assessment_status = 'ELIGIBLE';
+                FROM public.completed_questions q
+                WHERE q.subject = %s AND q.assessment_status = 'ELIGIBLE'
+                  AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid);
             """, (req.subject.upper(),))
             available = cur.fetchone()["total"]
             expected_count = 25
@@ -377,8 +440,9 @@ def preview_assessment(req: CreateAssessmentRequest):
         else:
             cur.execute("""
                 SELECT count(*) as total
-                FROM public.completed_questions
-                WHERE subject = %s;
+                FROM public.completed_questions q
+                WHERE q.subject = %s AND q.assessment_status = 'ELIGIBLE'
+                  AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid);
             """, (req.subject.upper(),))
             available = cur.fetchone()["total"]
             expected_count = req.question_count or 10
@@ -451,8 +515,8 @@ def create_assessment(
 
         selected_canonical = []
 
-        # SQL condition ensuring questions with missing legacy diagrams or quarantined status are never served
-        diag_cond = "AND q.assessment_status = 'ELIGIBLE' AND (q.has_diagram = false OR q.diagram_s3_key ~ '^question-assets/' OR EXISTS (SELECT 1 FROM public.question_image_links qil WHERE qil.question_id = q.id AND qil.is_active = true))"
+        # SQL condition ensuring ONLY 100% verified questions from verified_questions vault are served
+        diag_cond = "AND q.assessment_status = 'ELIGIBLE' AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid) AND (q.has_diagram = false OR q.diagram_s3_key ~ '^question-assets/' OR EXISTS (SELECT 1 FROM public.question_image_links qil WHERE qil.question_id = q.id AND qil.is_active = true))"
 
         if req.assessment_type == "Full-length Mock":
             # 25 Physics, 25 Chemistry, 25 Maths
@@ -671,6 +735,7 @@ def create_assessment(
                     q.solution_text_latex, q.has_diagram, q.diagram_s3_key, q.explanation
                 FROM public.completed_questions q
                 WHERE (q.has_diagram = true AND q.diagram_s3_key IS NOT NULL)
+                  {diag_cond}
                   {subj_clause}
                 ORDER BY q.subject, q.id ASC
                 LIMIT %s;
@@ -737,6 +802,11 @@ def create_assessment(
 
             list_i = expl_obj.get("list_i")
             list_ii = expl_obj.get("list_ii")
+            if not (list_i and list_ii):
+                parsed_match = extract_matching_lists(q_text)
+                if parsed_match:
+                    list_i = parsed_match["list_i"]
+                    list_ii = parsed_match["list_ii"]
 
             # Try generating fresh AI variant with Groq only when explicitly requested
             var_data = None
@@ -773,6 +843,7 @@ def create_assessment(
                 "list_ii": list_ii,
                 "text": display_stem,
                 "options": clean_opts,
+                "option_images": extract_option_images(raw_opts),
                 "has_diagram": q["has_diagram"] or False,
                 "diagram_s3_key": q["diagram_s3_key"]
             }
@@ -811,9 +882,8 @@ def create_assessment(
                 SET last_seen_at = NOW(), times_seen = public.question_exposure.times_seen + 1;
             """, (user["id"], rec[1], attempt_id, "GENERATED_VARIANT" if rec[6] else "CANONICAL"))
 
-        # Trigger on-the-fly background slot variation pipeline only for non-image tests
-        if req.assessment_type != "Image Test":
-            background_tasks.add_task(upgrade_attempt_slots, attempt_id)
+        # Background AI variation is disabled to guarantee 100% authentic database questions
+        pass
 
     return {
         "assessment_id": attempt_id,
@@ -868,6 +938,7 @@ def get_image_test_questions(
             "type": "numerical" if r["question_type"] == "NUMERICAL_VALUE" else "single",
             "text": clean_student_display_stem(r["question_text_latex"] or ""),
             "options": normalize_options(r["options"] or []),
+            "option_images": extract_option_images(r["options"] or []),
             "correct_option": resolve_option_label(r["correct_option"]),
             "numerical_target": float(r["numerical_target"]) if r["numerical_target"] is not None else None,
             "has_diagram": r["has_diagram"],
@@ -946,6 +1017,8 @@ def get_assessment_questions(assessment_id: str, user: dict = Depends(get_curren
         if isinstance(snap, str):
             snap = json.loads(snap)
             
+        parsed_opts = normalize_options(snap.get("options", []))
+        is_num = snap.get("question_type") in ("NUMERICAL", "NUMERICAL_VALUE") or not parsed_opts
         questions.append({
             "id": r["id"],
             "question_instance_id": r["id"],
@@ -955,19 +1028,17 @@ def get_assessment_questions(assessment_id: str, user: dict = Depends(get_curren
             "subject": snap.get("subject", "Physics"),
             "chapter": snap.get("chapter_name", "Core"),
             "topic": snap.get("topic", "Concepts"),
-            "type": "numerical" if snap.get("question_type") == "NUMERICAL_VALUE" else "single",
+            "type": "numerical" if is_num else "single",
             "content_subtype": snap.get("content_subtype"),
             "list_i": snap.get("list_i"),
             "list_ii": snap.get("list_ii"),
             "text": clean_student_display_stem(snap.get("text", "")),
-            "options": normalize_options(snap.get("options", [])),
+            "options": parsed_opts,
             "has_diagram": snap.get("has_diagram", False),
             "diagram_s3_key": snap.get("diagram_s3_key"),
-            "is_variant": bool(snap.get("is_variant", False)),
-            "variant_id": snap.get("variant_id"),
-            "is_variant": bool(snap.get("is_variant", False)),
-        "variant_id": snap.get("variant_id"),
-        "saved_option": r["selected_option"],
+            "is_variant": False,
+            "variant_id": None,
+            "saved_option": r["selected_option"],
             "saved_numerical": float(r["numerical_entered"]) if r["numerical_entered"] is not None else None,
             "is_marked": r["is_marked_review"] or False
         })
@@ -1032,6 +1103,7 @@ def get_assessment_question_by_id(
         "list_ii": snap.get("list_ii"),
         "text": clean_student_display_stem(snap.get("text", "")),
         "options": normalize_options(snap.get("options", [])),
+        "option_images": snap.get("option_images") or [],
         "has_diagram": snap.get("has_diagram", False),
         "diagram_s3_key": snap.get("diagram_s3_key"),
         "is_variant": bool(snap.get("is_variant", False)),
@@ -1109,18 +1181,43 @@ def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)
         unattempted_cnt = 0
 
         for r in responses:
+            q_snap = r["question_snapshot"]
+            if isinstance(q_snap, str):
+                q_snap = json.loads(q_snap)
             ans_snap = r["correct_answer_snapshot"]
             if isinstance(ans_snap, str):
                 ans_snap = json.loads(ans_snap)
                 
             corr_opt_raw = ans_snap.get("correct_option")
             corr_num = ans_snap.get("numerical_target")
+            q_type = str(q_snap.get("question_type") or "").upper()
+            is_numerical = q_type in ("NUMERICAL", "NUMERICAL_VALUE") or (
+                corr_num is not None
+                and (
+                    r["numerical_entered"] is not None
+                    or not corr_opt_raw
+                    or str(corr_opt_raw).strip().upper() not in ("A", "B", "C", "D")
+                )
+            )
 
             is_correct = False
             marks = 0.0
 
+            # Check Numerical first so legacy correct_option values like '4' don't hijack numerical grading
+            if is_numerical and corr_num is not None:
+                user_num = r["numerical_entered"]
+                if user_num is None:
+                    unattempted_cnt += 1
+                    marks = 0.0
+                elif abs(float(user_num) - float(corr_num)) <= 0.05:
+                    is_correct = True
+                    correct_cnt += 1
+                    marks = 4.0
+                else:
+                    incorrect_cnt += 1
+                    marks = -1.0
             # Check MCQ using canonical letter comparison
-            if corr_opt_raw is not None and str(corr_opt_raw).strip() != "":
+            elif corr_opt_raw is not None and str(corr_opt_raw).strip() != "":
                 user_label = resolve_option_label(r["selected_option"])
                 corr_label = resolve_option_label(corr_opt_raw)
 
@@ -1134,7 +1231,7 @@ def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)
                 else:
                     incorrect_cnt += 1
                     marks = -1.0
-            # Check Numerical
+            # Fallback if numerical_target is None
             elif corr_num is not None:
                 user_num = r["numerical_entered"]
                 if user_num is None:
@@ -1217,22 +1314,32 @@ def get_assessment_results(assessment_id: str, user: dict = Depends(get_current_
     subj_list = []
     for s_name, s_data in subject_breakdown.items():
         acc = round((s_data["correct"] / s_data["attempted"] * 100), 1) if s_data["attempted"] > 0 else 0.0
+        score_pct = round((s_data["marks"] / (s_data["total"] * 4) * 100), 1) if s_data["total"] > 0 else 0.0
         subj_list.append({
             "name": s_name,
             "total": s_data["total"],
             "attempted": s_data["attempted"],
             "correct": s_data["correct"],
+            "incorrect": s_data["attempted"] - s_data["correct"],
+            "unattempted": s_data["total"] - s_data["attempted"],
             "marks": s_data["marks"],
-            "accuracy": acc
+            "max_marks": s_data["total"] * 4,
+            "accuracy": acc,
+            "percentage": max(0.0, score_pct)
         })
+
+    tot_score = float(att["total_score"] or 0)
+    max_m = float(att["max_marks"] or (att["total_questions"] * 4) or 40)
+    score_pct_overall = round((tot_score / max_m * 100), 1) if max_m > 0 else 0.0
 
     return {
         "assessment_id": att["attempt_id"],
         "title": att["title"],
         "assessment_type": att["attempt_type"],
         "status": att["status"],
-        "total_score": float(att["total_score"] or 0),
-        "max_marks": float(att["max_marks"] or 40),
+        "total_score": tot_score,
+        "max_marks": max_m,
+        "percentage": max(0.0, score_pct_overall),
         "accuracy": float(att["accuracy_percentage"] or 0.0),
         "total_questions": att["total_questions"],
         "attempted": att["attempted_questions"] or 0,
@@ -1295,8 +1402,22 @@ def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_u
 
         corr_opt_raw = ans_snap.get("correct_option")
         corr_num = ans_snap.get("numerical_target")
+        q_type = str(q_snap.get("question_type") or "").upper()
+        is_numerical = q_type in ("NUMERICAL", "NUMERICAL_VALUE") or (
+            corr_num is not None
+            and (
+                r["numerical_entered"] is not None
+                or not corr_opt_raw
+                or str(corr_opt_raw).strip().upper() not in ("A", "B", "C", "D")
+            )
+        )
 
-        if corr_opt_raw is not None and str(corr_opt_raw).strip() != "":
+        if is_numerical and corr_num is not None:
+            correct_answer_str = str(corr_num)
+            user_resp_str = str(r["numerical_entered"]) if r["numerical_entered"] is not None else "Not answered"
+            corr_lbl = ""
+            user_lbl = ""
+        elif corr_opt_raw is not None and str(corr_opt_raw).strip() != "":
             corr_lbl = resolve_option_label(corr_opt_raw)
             c_txt = get_opt_text(corr_lbl)
             correct_answer_str = f"{corr_lbl} — {c_txt}" if c_txt else corr_lbl

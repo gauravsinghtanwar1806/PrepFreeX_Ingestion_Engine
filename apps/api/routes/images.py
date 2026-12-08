@@ -10,6 +10,7 @@ import numpy as np
 
 from apps.api.db import get_db_cursor
 from engines.shared.config import settings
+from engines.shared.storage import get_storage
 
 router = APIRouter(prefix="/api/v1/images", tags=["Secure Image Delivery"])
 
@@ -142,11 +143,16 @@ def stream_image(asset_id: str):
             asset = cur.fetchone()
 
         if not asset and (asset_id.startswith("question-assets/") or "/" in asset_id):
-            # Fallback 2: Direct MinIO object key
+            # Fallback 2: Direct object storage key (Neon / MinIO / S3)
+            default_bucket = (
+                settings.neon_storage_bucket
+                if settings.object_storage_backend == "neon"
+                else (settings.minio_bucket or "prepfreex-question-assets")
+            )
             asset = {
                 "id": asset_id,
                 "object_key": asset_id,
-                "bucket_name": settings.minio_bucket or "prepfreex-question-assets",
+                "bucket_name": default_bucket,
                 "detected_mime_type": "image/png",
                 "lifecycle_status": "ACTIVE"
             }
@@ -154,10 +160,9 @@ def stream_image(asset_id: str):
     if not asset:
         raise HTTPException(status_code=404, detail="Image asset not found or not active.")
 
-    s3 = get_s3_client()
     try:
-        obj = s3.get_object(Bucket=asset["bucket_name"], Key=asset["object_key"])
-        data = obj["Body"].read()
+        storage = get_storage()
+        data = storage.get_object(asset["bucket_name"], asset["object_key"])
         cleaned_data = remove_diagram_watermark(data)
         return StreamingResponse(io.BytesIO(cleaned_data), media_type="image/png")
     except Exception as e:

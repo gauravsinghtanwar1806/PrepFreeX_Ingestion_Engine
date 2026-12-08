@@ -5,15 +5,31 @@ Allows inspecting, approving, rejecting, and promoting staged questions from the
 
 from __future__ import annotations
 import json
+import re
 import uuid
 from typing import Optional, Any, List
-from fastapi import APIRouter, HTTPException, Query, Body
+from fastapi import APIRouter, HTTPException, Query, Body, Header
 from pydantic import BaseModel
 from apps.api.db import get_db_cursor
 from engines.ingestion.safe_ingestor import SafeIngestionPipeline
 from engines.ingestion.full_test_ingestor import FullTestIngestor
 
 router = APIRouter(prefix="/api/v1/staging", tags=["Staging & Ingestion Review"])
+
+def _claim_or_409(cur, question_id: int, reviewer: str | None):
+    who = (reviewer or "").strip()
+    if not who:
+        return
+    cur.execute(
+        "SELECT claimed_by, (claimed_at > NOW() - INTERVAL '30 minutes') AS active_claim FROM public.staged_questions WHERE id = %s;",
+        (question_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Staged question not found")
+    if row["active_claim"] and row["claimed_by"] and row["claimed_by"] != who:
+        raise HTTPException(status_code=409, detail=f"Question is currently claimed by {row['claimed_by']}")
+    cur.execute("UPDATE public.staged_questions SET claimed_by = %s, claimed_at = NOW() WHERE id = %s;", (who, question_id))
 
 class UpdateStatusRequest(BaseModel):
     notes: Optional[str] = None
@@ -52,6 +68,9 @@ def get_staging_summary():
                 COUNT(*) FILTER (WHERE review_status = 'PENDING_REVIEW') as pending_review,
                 COUNT(*) FILTER (WHERE review_status = 'REJECTED') as rejected,
                 COUNT(*) FILTER (WHERE review_status = 'PROMOTED') as promoted,
+                COUNT(*) FILTER (WHERE UPPER(subject) = 'MATHEMATICS') as maths_count,
+                COUNT(*) FILTER (WHERE UPPER(subject) = 'PHYSICS') as physics_count,
+                COUNT(*) FILTER (WHERE UPPER(subject) = 'CHEMISTRY') as chemistry_count,
                 COALESCE(SUM(total_tokens), 0) as total_tokens_used
             FROM public.staged_questions;
         """)
@@ -174,23 +193,104 @@ def list_manifest(
 
     return {"pdfs": rows}
 
+@router.get("/chapters")
+def get_staged_chapters(
+    subject: Optional[str] = Query(None),
+    review_status: Optional[str] = Query(None),
+):
+    """
+    Returns distinct chapters/units from staged_questions matching filters,
+    along with the number of verified questions, staged questions, and questions already live in public.questions.
+    """
+    where_clauses = ["unit_code IS NOT NULL"]
+    params = []
+
+    if subject and subject.strip().upper() != 'ALL':
+        where_clauses.append("UPPER(subject) = %s")
+        params.append(subject.strip().upper())
+
+    if review_status and review_status.strip().upper() == 'VERIFIED':
+        where_clauses.append("(review_status IN ('APPROVED', 'PROMOTED') OR solver_status = 'MATCHED')")
+    elif review_status and review_status.strip().upper() != 'ALL':
+        where_clauses.append("review_status = %s")
+        params.append(review_status.strip().upper())
+
+    where_sql = " AND ".join(where_clauses)
+
+    query = f"""
+        WITH staged_counts AS (
+            SELECT 
+                subject,
+                unit_code, 
+                chapter_name, 
+                COUNT(*) as staged_count,
+                COUNT(*) FILTER (WHERE review_status IN ('APPROVED', 'PROMOTED') OR solver_status = 'MATCHED') as verified_count
+            FROM public.staged_questions
+            WHERE {where_sql}
+            GROUP BY subject, unit_code, chapter_name
+        ),
+        verified_vault_counts AS (
+            SELECT 
+                unit_code, 
+                COUNT(*) as vault_verified_count
+            FROM public.verified_questions
+            WHERE unit_code IS NOT NULL
+            GROUP BY unit_code
+        ),
+        live_counts AS (
+            SELECT 
+                unit_code, 
+                COUNT(*) as live_count
+            FROM public.questions
+            WHERE unit_code IS NOT NULL
+            GROUP BY unit_code
+        )
+        SELECT 
+            s.subject, 
+            s.unit_code, 
+            s.chapter_name, 
+            s.staged_count, 
+            GREATEST(s.verified_count, COALESCE(v.vault_verified_count, 0)) as verified_count,
+            COALESCE(l.live_count, 0) as live_count
+        FROM staged_counts s
+        LEFT JOIN verified_vault_counts v ON s.unit_code = v.unit_code
+        LEFT JOIN live_counts l ON s.unit_code = l.unit_code
+        ORDER BY verified_count DESC, s.staged_count DESC, s.chapter_name ASC;
+    """
+
+    with get_db_cursor() as cur:
+        cur.execute(query, tuple(params))
+        rows = cur.fetchall()
+
+    return {"chapters": rows}
+
 @router.get("/questions")
 def list_staged_questions(
     review_status: Optional[str] = Query(None),
     subject: Optional[str] = Query(None),
-    limit: int = Query(50, ge=1, le=100),
+    unit_code: Optional[str] = Query(None),
+    chapter_name: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0)
 ):
     """Lists staged questions with guardrail logs and solver arbitration results."""
     query = "SELECT * FROM public.staged_questions WHERE 1=1"
     params = []
 
-    if review_status:
+    if review_status and review_status.strip().upper() == 'VERIFIED':
+        query += " AND (review_status IN ('APPROVED', 'PROMOTED') OR solver_status = 'MATCHED')"
+    elif review_status and review_status.strip().upper() != 'ALL':
         query += " AND review_status = %s"
-        params.append(review_status.upper())
-    if subject:
-        query += " AND subject = %s"
-        params.append(subject.upper())
+        params.append(review_status.strip().upper())
+    if subject and subject.strip().upper() != 'ALL':
+        query += " AND UPPER(subject) = %s"
+        params.append(subject.strip().upper())
+    if unit_code and unit_code.strip().upper() != 'ALL':
+        query += " AND unit_code = %s"
+        params.append(unit_code.strip())
+    elif chapter_name and chapter_name.strip().upper() != 'ALL':
+        query += " AND chapter_name = %s"
+        params.append(chapter_name.strip())
 
     query += " ORDER BY id DESC LIMIT %s OFFSET %s;"
     params.extend([limit, offset])
@@ -228,15 +328,84 @@ def set_question_answer(question_id: int, req: SetAnswerRequest):
 
     return {"status": "SUCCESS", "message": f"Answer for question {question_id} set to {new_opt}.", "question": updated}
 
-@router.post("/questions/{question_id}/approve")
-def approve_question(question_id: int):
-    """Marks a staged question as APPROVED for production."""
+@router.patch("/questions/{question_id}")
+def edit_staged_question(question_id: int, req: dict = Body(...), x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
+    """
+    Allows editing question text, options, correct answer, solution,
+    and correcting Subject, Unit / Chapter, and Subunit / Topic taxonomy on staged questions.
+    """
     with get_db_cursor() as cur:
+        _claim_or_409(cur, question_id, x_reviewer)
+        cur.execute("SELECT * FROM public.staged_questions WHERE id = %s;", (question_id,))
+        q = cur.fetchone()
+        if not q:
+            raise HTTPException(status_code=404, detail="Staged question not found")
+
+        subject = req.get("subject", q["subject"])
+        unit_code = req.get("unit_code", q["unit_code"])
+        chapter_name = req.get("chapter_name", q["chapter_name"])
+        primary_topic_code = req.get("primary_topic_code", q["primary_topic_code"])
+        topic_name = req.get("topic_name", q.get("topic_name"))
+        q_type = req.get("question_type", q["question_type"])
+        q_text = req.get("question_text_latex", q["question_text_latex"])
+        options = req.get("options", q["options"])
+        correct_option = req.get("correct_option", q["correct_option"])
+        numerical_target = req.get("numerical_target", q["numerical_target"])
+        solution = req.get("solution_text_latex", q["solution_text_latex"])
+        review_status = req.get("review_status", q["review_status"])
+
+        opts_json = json.dumps(options) if isinstance(options, (list, dict)) else (options or "[]")
+
         cur.execute("""
             UPDATE public.staged_questions
-            SET review_status = 'APPROVED', reviewed_at = NOW()
+            SET subject = %s,
+                unit_code = %s,
+                chapter_name = %s,
+                primary_topic_code = %s,
+                topic_name = %s,
+                question_type = %s,
+                question_text_latex = %s,
+                options = %s::jsonb,
+                correct_option = %s,
+                numerical_target = %s,
+                solution_text_latex = %s,
+                review_status = %s,
+                reviewed_by = COALESCE(%s, reviewed_by),
+                reviewed_at = NOW()
+            WHERE id = %s
+            RETURNING *;
+        """, (
+            subject, unit_code, chapter_name, primary_topic_code, topic_name,
+            q_type, q_text, opts_json, correct_option, numerical_target,
+            solution, review_status, x_reviewer, question_id
+        ))
+        updated = cur.fetchone()
+
+    return {
+        "status": "SUCCESS",
+        "message": f"Staged question #{question_id} updated successfully!",
+        "question": updated
+    }
+
+@router.post("/questions/{question_id}/claim")
+def claim_question(question_id: int, x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
+    """Claims a staged question for 30 minutes so two reviewers do not edit it simultaneously."""
+    with get_db_cursor() as cur:
+        _claim_or_409(cur, question_id, x_reviewer or "Gaurav")
+    return {"status": "SUCCESS", "claimed_by": x_reviewer or "Gaurav"}
+
+@router.post("/questions/{question_id}/approve")
+def approve_question(question_id: int, x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
+    """Marks a staged question as APPROVED for production."""
+    with get_db_cursor() as cur:
+        _claim_or_409(cur, question_id, x_reviewer)
+        cur.execute("""
+            UPDATE public.staged_questions
+            SET review_status = 'APPROVED',
+                reviewed_by = COALESCE(%s, reviewed_by),
+                reviewed_at = NOW()
             WHERE id = %s RETURNING id;
-        """, (question_id,))
+        """, (x_reviewer, question_id))
         row = cur.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Staged question not found")
@@ -244,14 +413,17 @@ def approve_question(question_id: int):
     return {"status": "SUCCESS", "message": f"Question {question_id} approved."}
 
 @router.post("/questions/{question_id}/reject")
-def reject_question(question_id: int, req: Optional[UpdateStatusRequest] = None):
+def reject_question(question_id: int, req: Optional[UpdateStatusRequest] = None, x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
     """Marks a staged question as REJECTED."""
     with get_db_cursor() as cur:
+        _claim_or_409(cur, question_id, x_reviewer)
         cur.execute("""
             UPDATE public.staged_questions
-            SET review_status = 'REJECTED', reviewed_at = NOW()
+            SET review_status = 'REJECTED',
+                reviewed_by = COALESCE(%s, reviewed_by),
+                reviewed_at = NOW()
             WHERE id = %s RETURNING id;
-        """, (question_id,))
+        """, (x_reviewer, question_id))
         row = cur.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Staged question not found")
@@ -259,7 +431,7 @@ def reject_question(question_id: int, req: Optional[UpdateStatusRequest] = None)
     return {"status": "SUCCESS", "message": f"Question {question_id} rejected."}
 
 @router.post("/promote")
-def promote_approved_to_production():
+def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
     """
     Promotes all 'APPROVED' questions from staged_questions into completed_questions
     with assessment_status = 'ELIGIBLE' and academic_status = 'MODEL_REVIEWED'.
@@ -276,7 +448,8 @@ def promote_approved_to_production():
 
         promoted_count = 0
         for r in approved_rows:
-            new_uid = f"pyq_staged_{r['staging_uid']}"
+            raw_suid = str(r["staging_uid"]).replace("-", "")
+            new_uid = f"stg_{raw_suid}"[:40]
             cur.execute("""
                 INSERT INTO public.completed_questions (
                     question_uid, subject, unit_code, chapter_name, primary_topic_code,
@@ -306,6 +479,47 @@ def promote_approved_to_production():
                 r["correct_option"], r["numerical_target"],
                 r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"],
                 r["source_pdf"]
+            ))
+
+            # Upsert into verified_questions vault
+            cur.execute("""
+                INSERT INTO public.verified_questions (
+                    question_uid, subject, unit_code, chapter_name, primary_topic_code,
+                    subtopic_title, question_type, question_text_latex, options,
+                    correct_option, numerical_target, numerical_tolerance, solution_text_latex,
+                    has_diagram, diagram_s3_key, difficulty_tier, source_pdf,
+                    verification_method, is_manually_verified, is_blind_solver_verified,
+                    verified_by, verified_at, tags
+                ) VALUES (
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s::jsonb,
+                    %s, %s, 0.05, %s,
+                    COALESCE(%s, FALSE), %s, COALESCE(%s, 'MEDIUM'), %s,
+                    CASE WHEN %s = 'MATCHED' THEN 'BLIND_SOLVER_PARITY' ELSE 'HUMAN_CHECK' END,
+                    TRUE,
+                    CASE WHEN %s = 'MATCHED' THEN TRUE ELSE FALSE END,
+                    %s, NOW(),
+                    jsonb_build_array('PROMOTED_FROM_STAGING', 'SOURCE_PDF: ' || %s)
+                )
+                ON CONFLICT (question_uid) DO UPDATE
+                SET question_text_latex = EXCLUDED.question_text_latex,
+                    options = EXCLUDED.options,
+                    correct_option = EXCLUDED.correct_option,
+                    numerical_target = EXCLUDED.numerical_target,
+                    solution_text_latex = EXCLUDED.solution_text_latex,
+                    has_diagram = EXCLUDED.has_diagram,
+                    diagram_s3_key = EXCLUDED.diagram_s3_key,
+                    is_manually_verified = TRUE,
+                    verified_by = COALESCE(EXCLUDED.verified_by, public.verified_questions.verified_by),
+                    updated_at = NOW();
+            """, (
+                new_uid, r["subject"], r["unit_code"], r["chapter_name"], r["primary_topic_code"],
+                r.get("subtopic_title") or r["primary_topic_code"], r["question_type"], r["question_text_latex"],
+                json.dumps(r["options"]) if isinstance(r["options"], list) else (r["options"] or "[]"),
+                r["correct_option"], r["numerical_target"],
+                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], r.get("difficulty_tier"),
+                r["source_pdf"], r.get("solver_status"), r.get("solver_status"),
+                r.get("reviewed_by") or x_reviewer or "Gaurav", r["source_pdf"]
             ))
 
             # Update staging row status
@@ -451,22 +665,84 @@ def verify_database_question(question_uid: str):
     """
     Marks a database question as HUMAN_VERIFIED.
     Immediately removes it from the unverified review queue.
+    Guarantees no duplicate entries can ever enter or exist in public.verified_questions.
     """
     with get_db_cursor() as cur:
         cur.execute("""
-            UPDATE public.completed_questions
-            SET academic_status = 'HUMAN_VERIFIED',
-                answer_status = 'HUMAN_VERIFIED'
-            WHERE question_uid = %s
-            RETURNING id, question_uid, subject, chapter_name, academic_status;
+            SELECT cq.*
+            FROM public.completed_questions cq
+            WHERE cq.question_uid = %s;
         """, (question_uid,))
         row = cur.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Question not found in database.")
 
+        q_text = row["question_text_latex"] or ""
+        norm_key = re.sub(r"[\$_\{\}\\\(\)\s]+", "", q_text.lower())[:60]
+
+        # Check if an entry with this UID OR matching normalized stem already exists in verified_questions
+        cur.execute(r"""
+            SELECT id, question_uid 
+            FROM public.verified_questions 
+            WHERE question_uid = %s 
+               OR (length(%s) >= 25 AND regexp_replace(lower(question_text_latex), '[\$_\{\}\\\(\)\s]+', '', 'g') LIKE %s)
+            LIMIT 1;
+        """, (question_uid, norm_key, f"%{norm_key}%"))
+        existing_v = cur.fetchone()
+
+        if existing_v:
+            # Question already exists in master vault: upgrade it to HUMAN_VERIFIED without adding a duplicate row!
+            cur.execute("""
+                UPDATE public.verified_questions
+                SET is_manually_verified = TRUE,
+                    verification_method = CASE 
+                        WHEN is_blind_solver_verified THEN 'DUAL_VERIFIED' 
+                        ELSE 'HUMAN_CHECK' 
+                    END,
+                    tags = COALESCE(tags, '[]'::jsonb) || '["HUMAN_VERIFIED"]'::jsonb,
+                    updated_at = NOW()
+                WHERE id = %s;
+            """, (existing_v["id"],))
+        else:
+            # Fresh question: insert into verified_questions vault
+            cur.execute("""
+                INSERT INTO public.verified_questions (
+                    question_uid, subject, unit_code, chapter_name, primary_topic_code,
+                    subtopic_title, question_type, question_text_latex, options,
+                    correct_option, numerical_target, numerical_tolerance, solution_text_latex,
+                    has_diagram, diagram_s3_key, difficulty_tier, source_pdf,
+                    verification_method, is_manually_verified, is_blind_solver_verified,
+                    verified_at, tags
+                )
+                SELECT
+                    cq.question_uid, cq.subject, cq.unit_code, cq.chapter_name, cq.primary_topic_code,
+                    cq.subtopic_title, COALESCE(cq.question_type, 'SINGLE_CHOICE'), cq.question_text_latex,
+                    cq.options, cq.correct_option, cq.numerical_target, cq.numerical_tolerance,
+                    cq.solution_text_latex, COALESCE(cq.has_diagram, FALSE), cq.diagram_s3_key,
+                    cq.difficulty_tier, cq.source_pdf,
+                    CASE WHEN cq.tags::text LIKE '%%AUTO_PARITY_PROMOTED%%' THEN 'DUAL_VERIFIED' ELSE 'HUMAN_CHECK' END,
+                    TRUE,
+                    CASE WHEN cq.tags::text LIKE '%%AUTO_PARITY_PROMOTED%%' THEN TRUE ELSE FALSE END,
+                    NOW(),
+                    COALESCE(cq.tags, '[]'::jsonb) || '["HUMAN_VERIFIED"]'::jsonb
+                FROM public.completed_questions cq
+                WHERE cq.question_uid = %s;
+            """, (question_uid,))
+
+        # Update ALL duplicate copies in completed_questions so none remain in the Needs Review queue
+        cur.execute(r"""
+            UPDATE public.completed_questions
+            SET academic_status = 'HUMAN_VERIFIED',
+                answer_status = 'HUMAN_VERIFIED',
+                assessment_status = 'ELIGIBLE'
+            WHERE question_uid = %s 
+               OR question_text_latex = %s
+               OR (length(%s) >= 25 AND regexp_replace(lower(question_text_latex), '[\$_\{\}\\\(\)\s]+', '', 'g') LIKE %s);
+        """, (question_uid, q_text, norm_key, f"%{norm_key}%"))
+
     return {
         "status": "SUCCESS",
-        "message": f"Question {question_uid} marked as HUMAN_VERIFIED!",
+        "message": f"Question {question_uid} marked as HUMAN_VERIFIED! Duplicate prevention confirmed.",
         "question": row
     }
 
@@ -524,6 +800,37 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
         if not row:
             raise HTTPException(status_code=404, detail="Question not found in database.")
 
+        # Also sync edits into verified_questions vault if present
+        cur.execute("""
+            UPDATE public.verified_questions
+            SET question_text_latex = COALESCE(%s, question_text_latex),
+                options = CASE WHEN %s::text IS NOT NULL THEN %s::jsonb ELSE options END,
+                correct_option = COALESCE(%s, correct_option),
+                numerical_target = COALESCE(%s, numerical_target),
+                solution_text_latex = COALESCE(%s, solution_text_latex),
+                subject = COALESCE(%s, subject),
+                unit_code = COALESCE(%s, unit_code),
+                chapter_name = COALESCE(%s, chapter_name),
+                is_manually_verified = TRUE,
+                verification_method = CASE 
+                    WHEN is_blind_solver_verified THEN 'DUAL_VERIFIED'
+                    ELSE 'HUMAN_CHECK'
+                END,
+                updated_at = NOW()
+            WHERE question_uid = %s;
+        """, (
+            req.get("question_text_latex"),
+            json.dumps(req["options"]) if req.get("options") is not None else None,
+            json.dumps(req["options"]) if req.get("options") is not None else None,
+            str(req["correct_option"]).strip().upper() if req.get("correct_option") is not None else None,
+            req.get("numerical_target"),
+            req.get("solution_text_latex"),
+            str(req["subject"]).strip().upper() if req.get("subject") is not None else None,
+            str(req["unit_code"]).strip().upper() if req.get("unit_code") is not None else None,
+            str(req["chapter_name"]).strip() if req.get("chapter_name") is not None else None,
+            question_uid
+        ))
+
     return {
         "status": "SUCCESS",
         "message": f"Question {question_uid} successfully updated and marked as HUMAN_VERIFIED!",
@@ -534,24 +841,254 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
 def remove_database_question(question_uid: str):
     """
     Removes a bad or defective question from the live database pool by quarantining it.
-    Immediately excludes it from all tests, assessments, and public queries.
+    Immediately excludes it and any duplicate copies with the same text from all tests,
+    assessments, and verified_questions.
     """
     with get_db_cursor() as cur:
+        # Get question text to identify all duplicate copies
         cur.execute("""
-            UPDATE public.completed_questions
-            SET assessment_status = 'QUARANTINED',
-                academic_status = 'QUARANTINED_BY_REVIEWER'
-            WHERE question_uid = %s
-            RETURNING id, question_uid, subject, chapter_name;
-        """, (question_uid,))
-        row = cur.fetchone()
-        if not row:
+            SELECT question_text_latex FROM public.completed_questions WHERE question_uid = %s
+            UNION
+            SELECT question_text_latex FROM public.verified_questions WHERE question_uid = %s
+            LIMIT 1;
+        """, (question_uid, question_uid))
+        t_row = cur.fetchone()
+        q_text = t_row["question_text_latex"] if t_row else None
+
+        if q_text:
+            cur.execute("""
+                UPDATE public.completed_questions
+                SET assessment_status = 'QUARANTINED',
+                    academic_status = 'QUARANTINED_BY_REVIEWER'
+                WHERE question_uid = %s OR question_text_latex = %s
+                RETURNING id, question_uid, subject, chapter_name;
+            """, (question_uid, q_text))
+            rows = cur.fetchall()
+            cur.execute("DELETE FROM public.verified_questions WHERE question_uid = %s OR question_text_latex = %s;", (question_uid, q_text))
+        else:
+            cur.execute("""
+                UPDATE public.completed_questions
+                SET assessment_status = 'QUARANTINED',
+                    academic_status = 'QUARANTINED_BY_REVIEWER'
+                WHERE question_uid = %s
+                RETURNING id, question_uid, subject, chapter_name;
+            """, (question_uid,))
+            rows = cur.fetchall()
+            cur.execute("DELETE FROM public.verified_questions WHERE question_uid = %s;", (question_uid,))
+
+        if not rows:
             raise HTTPException(status_code=404, detail="Question not found in database.")
 
     return {
         "status": "SUCCESS",
-        "message": f"Successfully removed question {question_uid} from active database!",
-        "removed_question": row
+        "message": f"Successfully removed question {question_uid} and any duplicates from active database!",
+        "removed_count": len(rows),
+        "removed_question": rows[0]
+    }
+
+@router.delete("/verified-questions/{question_uid}")
+def remove_verified_question(question_uid: str):
+    """
+    Removes a question from the 100% verified vault and quarantines all copies from live tests.
+    """
+    with get_db_cursor() as cur:
+        # Get question text to purge all copies with the same question stem
+        cur.execute("""
+            SELECT question_text_latex FROM public.verified_questions WHERE question_uid = %s
+            UNION
+            SELECT question_text_latex FROM public.completed_questions WHERE question_uid = %s
+            LIMIT 1;
+        """, (question_uid, question_uid))
+        t_row = cur.fetchone()
+        q_text = t_row["question_text_latex"] if t_row else None
+
+        if q_text:
+            cur.execute("DELETE FROM public.verified_questions WHERE question_uid = %s OR question_text_latex = %s RETURNING id, question_uid, subject;", (question_uid, q_text))
+            vq_rows = cur.fetchall()
+            cur.execute("""
+                UPDATE public.completed_questions
+                SET assessment_status = 'QUARANTINED',
+                    academic_status = 'QUARANTINED_BY_REVIEWER'
+                WHERE question_uid = %s OR question_text_latex = %s;
+            """, (question_uid, q_text))
+        else:
+            cur.execute("DELETE FROM public.verified_questions WHERE question_uid = %s RETURNING id, question_uid, subject;", (question_uid,))
+            vq_rows = cur.fetchall()
+            cur.execute("""
+                UPDATE public.completed_questions
+                SET assessment_status = 'QUARANTINED',
+                    academic_status = 'QUARANTINED_BY_REVIEWER'
+                WHERE question_uid = %s;
+            """, (question_uid,))
+
+        if not vq_rows:
+            # Check by alternate prefix if needed
+            alt_uid = question_uid.replace("pyq_", "") if question_uid.startswith("pyq_") else f"pyq_{question_uid}"
+            cur.execute("DELETE FROM public.verified_questions WHERE question_uid = %s RETURNING id, question_uid, subject;", (alt_uid,))
+            vq_rows = cur.fetchall()
+
+        if not vq_rows:
+            raise HTTPException(status_code=404, detail="Question not found in verified questions vault.")
+
+    return {
+        "status": "SUCCESS",
+        "message": f"Successfully removed question {question_uid} and all duplicates from verified vault!",
+        "removed_count": len(vq_rows),
+        "removed_question": vq_rows[0]
+    }
+
+@router.get("/verified-questions/summary")
+def get_verified_questions_summary():
+    """
+    Returns summary analytics for the pristine verified_questions vault:
+    Total verified count, subject distribution, and verification method breakdown.
+    """
+    with get_db_cursor() as cur:
+        cur.execute("SELECT count(1) as total FROM public.verified_questions;")
+        total = cur.fetchone()["total"]
+
+        cur.execute("""
+            SELECT subject, count(1) as count
+            FROM public.verified_questions
+            GROUP BY subject
+            ORDER BY count DESC;
+        """)
+        subjects = [dict(r) for r in cur.fetchall()]
+
+        cur.execute("""
+            SELECT verification_method, count(1) as count
+            FROM public.verified_questions
+            GROUP BY verification_method
+            ORDER BY count DESC;
+        """)
+        methods = [dict(r) for r in cur.fetchall()]
+
+    return {
+        "total_verified": total,
+        "by_subject": {s["subject"]: s["count"] for s in subjects},
+        "by_method": {m["verification_method"]: m["count"] for m in methods}
+    }
+
+@router.get("/verified-questions/chapters")
+def get_verified_chapters(
+    subject: Optional[str] = Query(None),
+    method: Optional[str] = Query(None),
+):
+    """
+    Returns distinct chapters/units from verified_questions vault matching filters,
+    along with verified question count and how many are live in public.questions.
+    """
+    where_clauses = ["unit_code IS NOT NULL"]
+    params = []
+
+    if subject and subject.strip().upper() != 'ALL':
+        where_clauses.append("UPPER(subject) = %s")
+        params.append(subject.strip().upper())
+
+    if method and method.strip().upper() != 'ALL':
+        where_clauses.append("verification_method = %s")
+        params.append(method.strip().upper())
+
+    where_sql = " AND ".join(where_clauses)
+
+    query = f"""
+        WITH verified_counts AS (
+            SELECT 
+                subject,
+                unit_code, 
+                chapter_name, 
+                COUNT(*) as verified_count
+            FROM public.verified_questions
+            WHERE {where_sql}
+            GROUP BY subject, unit_code, chapter_name
+        ),
+        live_counts AS (
+            SELECT 
+                unit_code, 
+                COUNT(*) as live_count
+            FROM public.questions
+            WHERE unit_code IS NOT NULL
+            GROUP BY unit_code
+        )
+        SELECT 
+            v.subject, 
+            v.unit_code, 
+            v.chapter_name, 
+            v.verified_count, 
+            COALESCE(l.live_count, 0) as live_count
+        FROM verified_counts v
+        LEFT JOIN live_counts l ON v.unit_code = l.unit_code
+        ORDER BY v.verified_count DESC, v.chapter_name ASC;
+    """
+
+    with get_db_cursor() as cur:
+        cur.execute(query, tuple(params))
+        rows = cur.fetchall()
+
+    return {"chapters": rows}
+
+@router.get("/verified-questions")
+def list_verified_questions(
+    subject: Optional[str] = Query(None),
+    unit_code: Optional[str] = Query(None),
+    method: Optional[str] = Query(None),
+    verified_by: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0)
+):
+    """
+    Fetches 100% verified questions from the public.verified_questions vault.
+    Supports filtering by subject, unit, verification method, and full-text search.
+    """
+    base_where = "WHERE 1=1"
+    params = []
+
+    if subject and subject.upper() != "ALL":
+        base_where += " AND subject = %s"
+        params.append(subject.upper())
+
+    if unit_code and unit_code.upper() != "ALL":
+        base_where += " AND unit_code = %s"
+        params.append(unit_code.upper())
+
+    if method and method.upper() != "ALL":
+        base_where += " AND verification_method = %s"
+        params.append(method.upper())
+
+    if verified_by and verified_by.upper() != "ALL":
+        base_where += " AND verified_by = %s"
+        params.append(verified_by)
+
+    if search:
+        base_where += " AND (question_text_latex ILIKE %s OR question_uid ILIKE %s)"
+        params.extend([f"%{search}%", f"%{search}%"])
+
+    with get_db_cursor() as cur:
+        count_sql = f"SELECT count(1) as total FROM public.verified_questions {base_where};"
+        cur.execute(count_sql, tuple(params))
+        total = cur.fetchone()["total"]
+
+        query_sql = f"""
+            SELECT id, question_uid, subject, unit_code, chapter_name, primary_topic_code,
+                   subtopic_title, question_type, question_text_latex, options,
+                   correct_option, numerical_target, numerical_tolerance, solution_text_latex,
+                   has_diagram, diagram_s3_key, difficulty_tier, source_pdf,
+                   verification_method, is_manually_verified, is_blind_solver_verified,
+                   solver_reasoning, verified_at, verified_by, tags, created_at
+            FROM public.verified_questions
+            {base_where}
+            ORDER BY verified_at DESC, id DESC
+            LIMIT %s OFFSET %s;
+        """
+        cur.execute(query_sql, tuple(params + [limit, offset]))
+        rows = [dict(r) for r in cur.fetchall()]
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "questions": rows
     }
 
 

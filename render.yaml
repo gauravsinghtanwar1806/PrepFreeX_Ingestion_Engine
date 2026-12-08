@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: prepfreex-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-api.txt
+    startCommand: uvicorn apps.api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHONPATH
+        value: .
+      - key: OBJECT_STORAGE_BACKEND
+        value: neon
+      - key: NEON_STORAGE_BUCKET
+        value: assets
+      - key: AWS_REGION
+        value: ap-southeast-1
+      - key: DATABASE_URL
+        sync: false
+      - key: AWS_ENDPOINT_URL_S3
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: GROQ_API_KEYS
+        sync: false

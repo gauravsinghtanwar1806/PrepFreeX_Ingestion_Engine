@@ -1,6 +1,7 @@
 // PrepFreeX Typed REST API Client
 
-const BASE_URL = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:8000';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' ? '' : API_URL);
 
 class ApiClient {
   private token: string | null = null;
@@ -28,7 +29,7 @@ class ApiClient {
   private async fetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const urlsToTry = [
       `${BASE_URL}${endpoint}`,
-      `http://127.0.0.1:8000${endpoint}`,
+      `${API_URL}${endpoint}`,
     ];
 
     let lastError: any = null;
