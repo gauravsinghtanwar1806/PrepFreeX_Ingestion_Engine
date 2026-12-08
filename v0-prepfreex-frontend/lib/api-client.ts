@@ -353,7 +353,8 @@ class ApiClient {
 
   // Diagram URL helper
   getDiagramUrl(s3KeyOrAssetId: string | number): string {
-    return `/api/v1/images/${s3KeyOrAssetId}/raw`;
+    const prefix = BASE_URL || API_URL;
+    return `${prefix}/api/v1/images/${encodeURIComponent(String(s3KeyOrAssetId || ''))}/raw`;
   }
 }
 
