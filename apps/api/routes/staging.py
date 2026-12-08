@@ -267,6 +267,7 @@ def get_staged_chapters(
 @router.get("/questions")
 def list_staged_questions(
     review_status: Optional[str] = Query(None),
+    staged_by: Optional[str] = Query(None),
     subject: Optional[str] = Query(None),
     unit_code: Optional[str] = Query(None),
     chapter_name: Optional[str] = Query(None),
@@ -282,6 +283,9 @@ def list_staged_questions(
     elif review_status and review_status.strip().upper() != 'ALL':
         query += " AND review_status = %s"
         params.append(review_status.strip().upper())
+    if staged_by and staged_by.strip().upper() != 'ALL':
+        query += " AND COALESCE(staged_by, 'Gaurav') = %s"
+        params.append(staged_by.strip())
     if subject and subject.strip().upper() != 'ALL':
         query += " AND UPPER(subject) = %s"
         params.append(subject.strip().upper())

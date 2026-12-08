@@ -166,6 +166,7 @@ export function StagingReviewView() {
   };
   const [manifest, setManifest] = useState<any[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
+  const [stagedByFilter, setStagedByFilter] = useState<'ALL' | 'Gaurav' | 'Abhinash'>('ALL');
   const [stagedSubject, setStagedSubject] = useState<string>('ALL');
   const [stagedUnit, setStagedUnit] = useState<string>('ALL');
   const [stagedChapters, setStagedChapters] = useState<Array<{
@@ -632,6 +633,7 @@ export function StagingReviewView() {
       }
       if (stagedSubject !== 'ALL') qUrl += `&subject=${encodeURIComponent(stagedSubject)}`;
       if (stagedUnit !== 'ALL') qUrl += `&unit_code=${encodeURIComponent(stagedUnit)}`;
+      if (stagedByFilter !== 'ALL') qUrl += `&staged_by=${encodeURIComponent(stagedByFilter)}`;
       const qRes = await fetch(qUrl);
       if (qRes.ok) {
         const qData = await qRes.json();
@@ -652,7 +654,7 @@ export function StagingReviewView() {
 
   useEffect(() => {
     fetchData();
-  }, [filterStatus, stagedSubject, stagedUnit]);
+  }, [filterStatus, stagedSubject, stagedUnit, stagedByFilter]);
 
   useEffect(() => {
     fetchStagedChapters();
@@ -1108,6 +1110,20 @@ export function StagingReviewView() {
                     {label}
                   </button>
                 ))}
+                <span className="text-slate-400 font-semibold ml-2 mr-1">Staged By:</span>
+                {(['ALL', 'Gaurav', 'Abhinash'] as const).map((who) => (
+                  <button
+                    key={who}
+                    onClick={() => setStagedByFilter(who)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      stagedByFilter === who
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {who}
+                  </button>
+                ))}
               </div>
 
               <button
@@ -1191,6 +1207,11 @@ export function StagingReviewView() {
                         }`}>
                           {q.review_status === 'PENDING_REVIEW' ? 'Needs Review' : q.review_status}
                         </span>
+                        {q.staged_by && (
+                          <span className="text-[11px] px-2 py-0.5 font-semibold rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                            Staged by: {q.staged_by}
+                          </span>
+                        )}
 
                         <button
                           onClick={() => isEditingThis ? setEditingStagedId(null) : handleStartStagedEdit(q)}
