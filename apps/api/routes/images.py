@@ -130,25 +130,26 @@ def stream_image(asset_id: str):
             """, (asset_id, asset_id, asset_id))
             asset = cur.fetchone()
 
+        default_bucket = (
+            settings.neon_storage_bucket
+            if settings.object_storage_backend == "neon"
+            else (settings.minio_bucket or "prepfreex-question-assets")
+        )
+
         if not asset:
             # Fallback 1: Direct lookup in completed_questions table by diagram_s3_key, question_uid, or ID
             cur.execute("""
-                SELECT id, diagram_s3_key as object_key, 'prepfreex-question-assets' as bucket_name,
+                SELECT id, diagram_s3_key as object_key, %s as bucket_name,
                        'image/png' as detected_mime_type, 'ACTIVE' as lifecycle_status
                 FROM public.completed_questions
                 WHERE (diagram_s3_key = %s OR question_uid = %s OR id::text = %s)
                   AND diagram_s3_key IS NOT NULL
                 LIMIT 1;
-            """, (asset_id, asset_id, asset_id))
+            """, (default_bucket, asset_id, asset_id, asset_id))
             asset = cur.fetchone()
 
         if not asset and (asset_id.startswith("question-assets/") or "/" in asset_id):
             # Fallback 2: Direct object storage key (Neon / MinIO / S3)
-            default_bucket = (
-                settings.neon_storage_bucket
-                if settings.object_storage_backend == "neon"
-                else (settings.minio_bucket or "prepfreex-question-assets")
-            )
             asset = {
                 "id": asset_id,
                 "object_key": asset_id,
@@ -160,9 +161,11 @@ def stream_image(asset_id: str):
     if not asset:
         raise HTTPException(status_code=404, detail="Image asset not found or not active.")
 
+    bucket_name = default_bucket if settings.object_storage_backend == "neon" else asset["bucket_name"]
+
     try:
         storage = get_storage()
-        data = storage.get_object(asset["bucket_name"], asset["object_key"])
+        data = storage.get_object(bucket_name, asset["object_key"])
         cleaned_data = remove_diagram_watermark(data)
         return StreamingResponse(io.BytesIO(cleaned_data), media_type="image/png")
     except Exception as e:
