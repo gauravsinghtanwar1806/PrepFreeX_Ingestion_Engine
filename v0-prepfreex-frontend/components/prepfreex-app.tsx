@@ -550,6 +550,23 @@ export default function PrepFreeXApp() {
   // Results & Review States (API backed)
   const [examResults, setExamResults] = useState<any | null>(null);
   const [examReview, setExamReview] = useState<ReviewItem[]>([]);
+  const [isReviewLoading, setIsReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [reviewRetry, setReviewRetry] = useState(0);
+
+  useEffect(() => {
+    const assessmentId = examResults?.assessment_id;
+    if (!assessmentId) return;
+    let cancelled = false;
+    setExamReview([]);
+    setIsReviewLoading(true);
+    setReviewError('');
+    apiClient.getAssessmentReview(assessmentId)
+      .then(review => { if (!cancelled) setExamReview(review.review); })
+      .catch(() => { if (!cancelled) setReviewError('Could not load solutions. Your score is saved.'); })
+      .finally(() => { if (!cancelled) setIsReviewLoading(false); });
+    return () => { cancelled = true; };
+  }, [examResults, reviewRetry]);
 
   // Student Dashboard & Performance States (API backed)
   const [studentDash, setStudentDash] = useState<any>({
@@ -1073,13 +1090,12 @@ export default function PrepFreeXApp() {
     setIsSubmitting(true);
     try {
       await apiClient.submitAssessment(activeAssessmentId);
-      const [results, review] = await Promise.all([
-        apiClient.getAssessmentResults(activeAssessmentId),
-        apiClient.getAssessmentReview(activeAssessmentId),
-      ]);
+      const results = await apiClient.getAssessmentResults(activeAssessmentId);
 
+      setExamReview([]);
+      setIsReviewLoading(true);
+      setReviewError('');
       setExamResults(results);
-      setExamReview(review.review);
       setActiveTest(false);
       setShowSubmitModal(false);
       setView('Performance');
@@ -2260,6 +2276,7 @@ export default function PrepFreeXApp() {
         </div>
         <button
           className="text-button"
+          disabled={isReviewLoading || !!reviewError}
           onClick={() => setToast('Displaying full solutions for all tested questions')}
         >
           Review all ({examReview.length})
@@ -2268,6 +2285,13 @@ export default function PrepFreeXApp() {
       </div>
 
       <div className="review-list">
+        {isReviewLoading && <p role="status">Loading solutions… Your score is ready above.</p>}
+        {reviewError && (
+          <div role="alert">
+            <p>{reviewError}</p>
+            <button className="text-button" onClick={() => setReviewRetry(value => value + 1)}>Retry loading solutions</button>
+          </div>
+        )}
         {examReview.map((q, i) => (
           <div className="content-card review-item" key={q.question_uid || i}>
             <div className={`review-status ${!q.user_response || q.user_response === 'Not answered' ? 'unanswered' : q.is_correct ? 'correct' : 'incorrect'}`}>
@@ -2383,9 +2407,10 @@ export default function PrepFreeXApp() {
               if (test.id) {
                 try {
                   const res = await apiClient.getAssessmentResults(test.id);
-                  const rev = await apiClient.getAssessmentReview(test.id);
+                  setExamReview([]);
+                  setIsReviewLoading(true);
+                  setReviewError('');
                   setExamResults(res);
-                  setExamReview(rev.review);
                   setView('Performance');
                 } catch (e) {
                   setToast('Could not load past test results.');

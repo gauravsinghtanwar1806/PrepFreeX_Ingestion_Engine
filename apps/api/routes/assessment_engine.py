@@ -1382,11 +1382,15 @@ def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_u
         """, (assessment_id,))
         rows = cur.fetchall()
 
+        snapshots = [json.loads(r['question_snapshot']) if isinstance(r['question_snapshot'], str) else r['question_snapshot'] for r in rows]
+        question_ids = list({int(snap['id']) for snap in snapshots if snap.get('id')})
+        db_questions = {}
+        if question_ids:
+            cur.execute("SELECT id, concise_explanation, solution_text_latex, explanation FROM public.completed_questions WHERE id = ANY(%s::integer[]);", (question_ids,))
+            db_questions = {q['id']: q for q in cur.fetchall()}
+
     review_items = []
-    for r in rows:
-        q_snap = r["question_snapshot"]
-        if isinstance(q_snap, str):
-            q_snap = json.loads(q_snap)
+    for r, q_snap in zip(rows, snapshots):
         ans_snap = r["correct_answer_snapshot"]
         if isinstance(ans_snap, str):
             ans_snap = json.loads(ans_snap)
@@ -1394,7 +1398,7 @@ def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_u
         opts = normalize_options(q_snap.get("options") or [])
         opt_texts = [str(o) for o in opts]
 
-        from apps.api.services.groq_explainer import ensure_math_wrapped, generate_groq_review_item
+        from apps.api.services.groq_explainer import ensure_math_wrapped
 
         def get_opt_text(lbl: str) -> str:
             idx_map = {"A": 0, "B": 1, "C": 2, "D": 3}
@@ -1444,20 +1448,16 @@ def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_u
         elif isinstance(expl_snap, str):
             expl_to_use = expl_snap
 
-        q_id = q_snap.get("id")
-        if q_id:
-            with get_db_cursor() as db_cur:
-                db_cur.execute("SELECT concise_explanation, solution_text_latex, explanation FROM public.completed_questions WHERE id = %s;", (q_id,))
-                db_q = db_cur.fetchone()
-                if db_q:
-                    concise_expl = db_q.get("concise_explanation")
-                    db_sol = db_q.get("solution_text_latex") or ""
-                    if db_sol and (not expl_to_use or len(db_sol) > len(expl_to_use)):
-                        expl_to_use = db_sol
-                    elif db_q.get("explanation") and isinstance(db_q["explanation"], dict):
-                        full_latex = db_q["explanation"].get("full_explanation_latex")
-                        if full_latex and len(full_latex) > len(expl_to_use):
-                            expl_to_use = full_latex
+        db_q = db_questions.get(int(q_snap['id'])) if q_snap.get('id') else None
+        if db_q:
+            concise_expl = db_q.get("concise_explanation")
+            db_sol = db_q.get("solution_text_latex") or ""
+            if db_sol and (not expl_to_use or len(db_sol) > len(expl_to_use)):
+                expl_to_use = db_sol
+            elif db_q.get("explanation") and isinstance(db_q["explanation"], dict):
+                full_latex = db_q["explanation"].get("full_explanation_latex")
+                if full_latex and len(full_latex) > len(expl_to_use):
+                    expl_to_use = full_latex
 
         clean_expl = concise_expl if concise_expl else sanitize_latex_explanation(expl_to_use)
         if not clean_expl or len(clean_expl.strip()) < 10:
