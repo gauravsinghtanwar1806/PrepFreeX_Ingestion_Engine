@@ -1115,6 +1115,8 @@ def save_response(
         numerical = snap.get('question_type') in ('NUMERICAL','NUMERICAL_VALUE')
         if req.selected_option is not None and (numerical or resolve_option_label(req.selected_option) not in ('A','B','C','D')):
             raise HTTPException(status_code=422, detail="Select one valid MCQ option.")
+        if req.selected_option is not None:
+            req.selected_option = resolve_option_label(req.selected_option)
         if req.numerical_entered is not None:
             if not numerical or not math.isfinite(req.numerical_entered):
                 raise HTTPException(status_code=422, detail="Enter a finite numerical answer.")

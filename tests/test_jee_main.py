@@ -62,6 +62,9 @@ def test_partial_review_toggle_does_not_erase_answer_and_zero_is_saved():
         assert 'numerical_entered = %s' in cur.calls[-1][0] and cur.calls[-1][1][1]==0
         with pytest.raises(HTTPException) as e:api.save_response('attempt','q',api.SaveResponseRequest(numerical_entered=0.1),user={'id':'u'})
         assert e.value.status_code==422
+        response['question_snapshot']={'question_type':'SINGLE_CHOICE'}
+        api.save_response('attempt','q',api.SaveResponseRequest(selected_option=' b '),user={'id':'u'})
+        assert cur.calls[-1][1][1]=='B'
 
 def test_owner_deadline_and_idempotent_submission():
     att=dict(user_id='u',status='IN_PROGRESS',server_deadline=datetime.now(timezone.utc)-timedelta(seconds=1))
