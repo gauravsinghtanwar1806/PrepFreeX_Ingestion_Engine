@@ -134,6 +134,14 @@ class ApiClient {
   }
 
   // Assessments
+  async getAssessmentBlueprints() {
+    return this.fetch<{ full_length_mock: { exam_profile?: string } }>('/api/v1/assessments/blueprints');
+  }
+
+  async getAssessmentStatus(assessmentId: string) {
+    return this.fetch<{ status: string; title: string; remaining_seconds: number; duration_seconds: number; server_deadline: string }>(`/api/v1/assessments/${assessmentId}`);
+  }
+
   async getAssessmentTypes() {
     return this.fetch<Array<{
       type: string;
@@ -209,6 +217,10 @@ class ApiClient {
         options: string[];
         has_diagram: boolean;
         diagram_s3_key?: string;
+        option_images?: Array<string | null>;
+        exam_profile?: string;
+        section?: 'A' | 'B';
+        subject_question_number?: number;
         saved_option?: string;
         saved_numerical?: number;
         is_marked?: boolean;

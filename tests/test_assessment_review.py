@@ -23,7 +23,7 @@ class ReviewTests(unittest.TestCase):
                 calls.append((query, params))
 
             def fetchone(self):
-                return {'status': status}
+                return {'status': status, 'user_id': 'review-user'}
 
             def fetchall(self):
                 if 'verified_questions' in calls[-1][0]:
@@ -35,7 +35,7 @@ class ReviewTests(unittest.TestCase):
             yield Cursor()
 
         with patch.object(route, 'get_db_cursor', side_effect=cursor) as connection:
-            result = route.get_assessment_review('attempt', user={})
+            result = route.get_assessment_review('attempt', user={'id': 'review-user'})
             self.assertEqual(connection.call_count, 1)
         return result['review'], calls
 

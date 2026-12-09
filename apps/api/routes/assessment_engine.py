@@ -4,6 +4,7 @@ import datetime
 import json
 import re
 import secrets
+import math
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Depends, Query, Body, BackgroundTasks
 from pydantic import BaseModel, Field
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from apps.api.db import get_db_cursor
 from apps.api.routes.auth import get_current_user
 from engines.assessment.scoring import ScoringRule, score_response
+from engines.assessment import jee_main
 from engines.variation.async_pipeline import upgrade_attempt_slots
 from apps.api.services.groq_variant_generator import fast_mutate_question
 
@@ -94,12 +96,17 @@ class CreateAssessmentRequest(BaseModel):
 class SaveResponseRequest(BaseModel):
     selected_option: Optional[str] = None  # 'A', 'B', 'C', 'D'
     numerical_entered: Optional[float] = None
-    time_spent_seconds: int = 0
+    time_spent_seconds: int = Field(0, ge=0, le=10800)
     is_marked_review: bool = False
 
 
 OPTION_NUM_TO_LETTER = {"0": "A", "1": "A", "2": "B", "3": "C", "4": "D", "A": "A", "B": "B", "C": "C", "D": "D"}
 OPTION_LETTER_TO_NUM = {"A": "1", "B": "2", "C": "3", "D": "4", "0": "1", "1": "1", "2": "2", "3": "3", "4": "4"}
+
+
+def require_owned_attempt(attempt, user):
+    if not attempt or str(attempt['user_id']) != str(user['id']):
+        raise HTTPException(status_code=404, detail="Assessment not found.")
 
 
 def resolve_option_label(val: Optional[str]) -> str:
@@ -283,6 +290,8 @@ def get_blueprints():
     """Returns official JEE Main examination blueprints."""
     return {
         "full_length_mock": {
+            "exam_profile": jee_main.PROFILE_ID,
+            "selection_reference": {"years": [2024,2025,2026], "weightage_status": jee_main.profile()['weightage_status'], "difficulty_status": jee_main.profile()['difficulty_status']},
             "title": "JEE Main Paper 1",
             "total_questions": 75,
             "total_marks": 300,
@@ -362,7 +371,10 @@ def preview_assessment(req: CreateAssessmentRequest):
                 available = cur.fetchone()["total"]
             duration = req.duration_minutes or int(expected_count * 2.5)
         elif req.assessment_type == "Full-length Mock":
-            available = 75
+            try:
+                available = len(jee_main.allocate(jee_main.load_candidates(cur), seed=0))
+            except ValueError as exc:
+                return {"assessment_type": req.assessment_type, "subject": "ALL", "available_questions": 0, "requested_count": 75, "can_fulfill": False, "duration_minutes": 180, "detail": str(exc)}
             expected_count = 75
             duration = 180
         elif req.assessment_type == "Sectional Assessment":
@@ -391,7 +403,7 @@ def preview_assessment(req: CreateAssessmentRequest):
         "subject": req.subject,
         "available_questions": available,
         "requested_count": expected_count,
-        "can_fulfill": available >= min(expected_count, 5),
+        "can_fulfill": available >= (75 if req.assessment_type == "Full-length Mock" else min(expected_count, 5)),
         "duration_minutes": duration
     }
 
@@ -405,7 +417,7 @@ def create_assessment(
     """Allocates questions/variants and initializes an authenticated assessment attempt."""
     attempt_id = f"att_{secrets.token_hex(12)}"
     random_seed = secrets.randbits(32)
-    sub_upper = req.subject.upper()
+    sub_upper = 'ALL' if req.assessment_type == 'Full-length Mock' else req.subject.upper()
     
     # 1. Determine duration & counts
     if req.assessment_type == "Full-length Mock":
@@ -442,11 +454,12 @@ def create_assessment(
     with get_db_cursor() as cur:
         # Collect recent question UIDs seen by this student to minimize duplicate exposure
         cur.execute("""
-            SELECT DISTINCT ar.question_uid
+            SELECT ar.question_uid
             FROM public.attempt_responses ar
             JOIN public.assessment_attempts aa ON ar.attempt_id = aa.attempt_id
             WHERE aa.user_id = %s
-            ORDER BY ar.question_uid
+            GROUP BY ar.question_uid
+            ORDER BY max(aa.server_start_time) DESC
             LIMIT 100;
         """, (user["id"],))
         seen_uids = [r["question_uid"] for r in cur.fetchall()] or ["__none__"]
@@ -457,22 +470,10 @@ def create_assessment(
         diag_cond = "AND q.assessment_status = 'ELIGIBLE' AND EXISTS (SELECT 1 FROM public.verified_questions vq WHERE vq.question_uid = q.question_uid) AND (q.has_diagram = false OR q.diagram_s3_key ~ '^question-assets/' OR EXISTS (SELECT 1 FROM public.question_image_links qil WHERE qil.question_id = q.id AND qil.is_active = true))"
 
         if req.assessment_type == "Full-length Mock":
-            # 25 Physics, 25 Chemistry, 25 Maths
-            for subj in ["PHYSICS", "CHEMISTRY", "MATHEMATICS"]:
-                cur.execute(f"""
-                    SELECT 
-                        q.id, q.question_uid, q.subject, q.unit_code, q.chapter_name, q.primary_topic_code,
-                        q.question_type, q.question_text_latex, q.options, q.correct_option, q.numerical_target,
-                        q.solution_text_latex, q.has_diagram, q.diagram_s3_key, q.explanation
-                    FROM public.completed_questions q
-                    WHERE q.subject = %s
-                      {diag_cond}
-                    ORDER BY 
-                        CASE WHEN q.question_uid = ANY(%s) THEN 1 ELSE 0 END ASC,
-                        RANDOM()
-                    LIMIT 25;
-                """, (subj, seen_uids))
-                selected_canonical.extend(cur.fetchall())
+            try:
+                selected_canonical = jee_main.allocate(jee_main.load_candidates(cur), seen_uids, random_seed)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         elif req.assessment_type == "Topic Practice":
             # Exact topic - exactly 5 questions (or specified count)
             cur.execute(f"""
@@ -700,7 +701,7 @@ def create_assessment(
             raise HTTPException(status_code=400, detail="Could not find sufficient eligible questions for the selected criteria.")
 
         # 3. Create assessment_attempts row
-        title = f"{req.assessment_type} - {req.subject.title()}"
+        title = 'JEE Main 2027 Paper 1 Mock' if req.assessment_type == 'Full-length Mock' else f"{req.assessment_type} - {req.subject.title()}"
         db_attempt_type = ATTEMPT_TYPE_MAP.get(req.assessment_type, "TOPIC_PRACTICE")
         cur.execute("""
             INSERT INTO public.assessment_attempts (
@@ -750,7 +751,7 @@ def create_assessment(
 
             # Try generating fresh AI variant with Groq only when explicitly requested
             var_data = None
-            if req.generate_variants and not q.get("has_diagram") and not (list_i and list_ii) and q.get("question_type") != "NUMERICAL_VALUE":
+            if req.generate_variants and req.assessment_type != "Full-length Mock" and not q.get("has_diagram") and not (list_i and list_ii) and q.get("question_type") != "NUMERICAL_VALUE":
                 try:
                     var_data = fast_mutate_question(q)
                 except Exception:
@@ -793,6 +794,13 @@ def create_assessment(
                 "numerical_target": float(num_target) if num_target is not None else None
             }
 
+            if req.assessment_type == "Full-length Mock":
+                q_snap.update(exam_profile=jee_main.PROFILE_ID, section=jee_main.section(q), subject_question_number=idx % 25 + 1, blueprint_version=jee_main.profile()['reference_version'])
+                if q_snap['section'] == 'B':
+                    ans_snap['correct_option'] = None
+                    ans_snap['numerical_target'] = int(num_target)
+                    ans_snap['numerical_tolerance'] = 0
+
             if not is_variant and q_uid in verified_questions:
                 clean_sol = sanitize_latex_explanation(matching_saved_solution(verified_questions[q_uid], q_snap, ans_snap) or sol_latex)
 
@@ -832,7 +840,7 @@ def create_assessment(
         "assessment_id": attempt_id,
         "title": title,
         "assessment_type": req.assessment_type,
-        "subject": req.subject.title(),
+        "subject": "All subjects" if req.assessment_type == "Full-length Mock" else req.subject.title(),
         "total_questions": len(selected_canonical),
         "duration_minutes": duration_mins,
         "server_start_time": now.isoformat(),
@@ -911,12 +919,14 @@ def get_assessment_status(assessment_id: str, user: dict = Depends(get_current_u
         """, (assessment_id,))
         att = cur.fetchone()
 
-    if not att:
-        raise HTTPException(status_code=404, detail="Assessment attempt not found.")
+    require_owned_attempt(att, user)
         
     now = datetime.datetime.now(datetime.timezone.utc)
     deadline = att["server_deadline"]
     remaining_secs = max(0, int((deadline - now).total_seconds())) if att["status"] == "IN_PROGRESS" else 0
+    if att['status'] == 'IN_PROGRESS' and deadline <= now:
+        submit_assessment(assessment_id, user)
+        att['status'] = 'SUBMITTED'
 
     return {
         "assessment_id": att["attempt_id"],
@@ -925,6 +935,7 @@ def get_assessment_status(assessment_id: str, user: dict = Depends(get_current_u
         "total_questions": att["total_questions"],
         "remaining_seconds": remaining_secs,
         "duration_seconds": att["duration_seconds"],
+        "server_deadline": deadline.isoformat(),
         "is_expired": remaining_secs == 0 and att["status"] == "IN_PROGRESS"
     }
 
@@ -935,8 +946,7 @@ def get_assessment_questions(assessment_id: str, user: dict = Depends(get_curren
     with get_db_cursor() as cur:
         cur.execute("SELECT status, user_id FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
         att = cur.fetchone()
-        if not att:
-            raise HTTPException(status_code=404, detail="Assessment not found.")
+        require_owned_attempt(att, user)
 
         cur.execute("""
             SELECT 
@@ -979,6 +989,10 @@ def get_assessment_questions(assessment_id: str, user: dict = Depends(get_curren
             "options": parsed_opts,
             "has_diagram": snap.get("has_diagram", False),
             "diagram_s3_key": snap.get("diagram_s3_key"),
+            "option_images": snap.get("option_images") or [],
+            "exam_profile": snap.get("exam_profile"),
+            "section": snap.get("section"),
+            "subject_question_number": snap.get("subject_question_number"),
             "is_variant": False,
             "variant_id": None,
             "saved_option": r["selected_option"],
@@ -999,8 +1013,7 @@ def get_assessment_question_by_id(
     with get_db_cursor() as cur:
         cur.execute("SELECT status, user_id FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
         att = cur.fetchone()
-        if not att:
-            raise HTTPException(status_code=404, detail="Assessment not found.")
+        require_owned_attempt(att, user)
 
         cur.execute("""
             SELECT 
@@ -1040,7 +1053,7 @@ def get_assessment_question_by_id(
         "subject": snap.get("subject", "Physics"),
         "chapter": snap.get("chapter_name", "Core"),
         "topic": snap.get("topic", "Concepts"),
-        "type": "numerical" if snap.get("question_type") == "NUMERICAL_VALUE" else "single",
+        "type": "numerical" if snap.get("question_type") in ("NUMERICAL", "NUMERICAL_VALUE") else "single",
         "content_subtype": snap.get("content_subtype"),
         "list_i": snap.get("list_i"),
         "list_ii": snap.get("list_ii"),
@@ -1067,14 +1080,17 @@ def save_response(
     """Idempotently saves student answer response and mark for review status by instance id, index, or question UID."""
     with get_db_cursor() as cur:
         # Check active status
-        cur.execute("SELECT status FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
+        cur.execute("SELECT status, user_id, server_deadline FROM public.assessment_attempts WHERE attempt_id = %s FOR UPDATE;", (assessment_id,))
         att = cur.fetchone()
-        if not att or att["status"] != "IN_PROGRESS":
+        require_owned_attempt(att, user)
+        if att["status"] != "IN_PROGRESS":
             raise HTTPException(status_code=400, detail="Cannot save answers for an assessment that is not in progress.")
+        if att['server_deadline'] <= datetime.datetime.now(datetime.timezone.utc):
+            raise HTTPException(status_code=409, detail="Time has expired. Submit the saved responses.")
 
         # Resolve EXACTLY one target row to update (preventing cascading multi-row updates)
         cur.execute("""
-            SELECT id FROM public.attempt_responses
+            SELECT id, question_snapshot FROM public.attempt_responses
             WHERE attempt_id = %s AND (
                 question_uid = %s
                 OR id::text = %s
@@ -1094,14 +1110,21 @@ def save_response(
         if not target_row:
             raise HTTPException(status_code=404, detail=f"Question '{question_identifier}' not found for attempt '{assessment_id}'.")
 
-        cur.execute("""
-            UPDATE public.attempt_responses
-            SET selected_option = %s,
-                numerical_entered = %s,
-                time_spent_seconds = time_spent_seconds + %s,
-                is_marked_review = %s
-            WHERE id = %s;
-        """, (req.selected_option, req.numerical_entered, req.time_spent_seconds, req.is_marked_review, target_row["id"]))
+        snap = target_row['question_snapshot']
+        if isinstance(snap, str): snap = json.loads(snap)
+        numerical = snap.get('question_type') in ('NUMERICAL','NUMERICAL_VALUE')
+        if req.selected_option is not None and (numerical or resolve_option_label(req.selected_option) not in ('A','B','C','D')):
+            raise HTTPException(status_code=422, detail="Select one valid MCQ option.")
+        if req.numerical_entered is not None:
+            if not numerical or not math.isfinite(req.numerical_entered):
+                raise HTTPException(status_code=422, detail="Enter a finite numerical answer.")
+            if snap.get('exam_profile') == jee_main.PROFILE_ID and not req.numerical_entered.is_integer():
+                raise HTTPException(status_code=422, detail="JEE Main numerical answers must be integers.")
+        assignments=['time_spent_seconds = time_spent_seconds + %s'];values=[req.time_spent_seconds]
+        for field in ('selected_option','numerical_entered','is_marked_review'):
+            if field in req.model_fields_set:
+                assignments.append(field+' = %s');values.append(getattr(req,field))
+        cur.execute('UPDATE public.attempt_responses SET '+', '.join(assignments)+' WHERE id = %s;', (*values,target_row['id']))
 
     return {"status": "saved", "question_identifier": question_identifier}
 
@@ -1110,10 +1133,13 @@ def save_response(
 def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)):
     """Computes test score, evaluates correct answers, updates stats, and finalizes attempt."""
     with get_db_cursor() as cur:
-        cur.execute("SELECT * FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
+        cur.execute("SELECT * FROM public.assessment_attempts WHERE attempt_id = %s FOR UPDATE;", (assessment_id,))
         att = cur.fetchone()
-        if not att:
-            raise HTTPException(status_code=404, detail="Assessment not found.")
+        require_owned_attempt(att, user)
+        if att['status'] == 'SUBMITTED':
+            return {"status":"SUBMITTED", "assessment_id":assessment_id, "total_score":float(att['total_score'] or 0), "max_marks":float(att['max_marks'] or 300)}
+        if att['status'] != 'IN_PROGRESS':
+            raise HTTPException(status_code=409, detail="This assessment cannot be submitted.")
             
         cur.execute("SELECT * FROM public.attempt_responses WHERE attempt_id = %s ORDER BY mock_question_number ASC;", (assessment_id,))
         responses = cur.fetchall()
@@ -1153,7 +1179,7 @@ def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)
                 if user_num is None:
                     unattempted_cnt += 1
                     marks = 0.0
-                elif abs(float(user_num) - float(corr_num)) <= 0.05:
+                elif abs(float(user_num) - float(corr_num)) <= (0.0 if q_snap.get('exam_profile') == jee_main.PROFILE_ID else 0.05):
                     is_correct = True
                     correct_cnt += 1
                     marks = 4.0
@@ -1202,6 +1228,7 @@ def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)
         accuracy = round((correct_cnt / attempted_cnt * 100), 2) if attempted_cnt > 0 else 0.0
 
         now = datetime.datetime.now(datetime.timezone.utc)
+        submitted_at = min(now, att['server_deadline']) if att.get('server_deadline') else now
         cur.execute("""
             UPDATE public.assessment_attempts
             SET status = 'SUBMITTED',
@@ -1214,7 +1241,7 @@ def submit_assessment(assessment_id: str, user: dict = Depends(get_current_user)
                 accuracy_percentage = %s,
                 updated_at = %s
             WHERE attempt_id = %s;
-        """, (now, total_score, attempted_cnt, correct_cnt, incorrect_cnt, unattempted_cnt, accuracy, now, assessment_id))
+        """, (submitted_at, total_score, attempted_cnt, correct_cnt, incorrect_cnt, unattempted_cnt, accuracy, now, assessment_id))
 
     return {
         "status": "SUBMITTED",
@@ -1235,8 +1262,7 @@ def get_assessment_results(assessment_id: str, user: dict = Depends(get_current_
     with get_db_cursor() as cur:
         cur.execute("SELECT * FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
         att = cur.fetchone()
-        if not att:
-            raise HTTPException(status_code=404, detail="Assessment not found.")
+        require_owned_attempt(att, user)
 
         cur.execute("SELECT * FROM public.attempt_responses WHERE attempt_id = %s ORDER BY mock_question_number ASC;", (assessment_id,))
         responses = cur.fetchall()
@@ -1299,10 +1325,9 @@ def get_assessment_results(assessment_id: str, user: dict = Depends(get_current_
 def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_user)):
     """Provides post-submission review with the latest compatible verified solution, preserving variant-specific proofs."""
     with get_db_cursor() as cur:
-        cur.execute("SELECT status FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
+        cur.execute("SELECT status, user_id FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
         att = cur.fetchone()
-        if not att:
-            raise HTTPException(status_code=404, detail="Assessment not found.")
+        require_owned_attempt(att, user)
         if att["status"] != "SUBMITTED":
             raise HTTPException(status_code=403, detail="Explanations and solutions are only available after submission.")
 

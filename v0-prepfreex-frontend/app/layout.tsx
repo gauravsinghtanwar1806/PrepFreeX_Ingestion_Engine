@@ -2,6 +2,7 @@ import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
 import 'katex/dist/katex.min.css'
 import './globals.css'
+import './cbt.css'
 
 export const metadata: Metadata = {
   title: 'PrepFreeX — Prepare Smarter. Practice Better.',

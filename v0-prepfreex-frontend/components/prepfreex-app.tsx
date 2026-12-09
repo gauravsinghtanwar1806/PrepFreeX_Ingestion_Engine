@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import katex from 'katex';
 import 'katex/contrib/mhchem';
+import { JeeMainExam } from './jee-main-exam';
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, Award, BarChart3, Bell, BookOpen,
   Bookmark, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
@@ -47,6 +48,8 @@ interface ExamQuestion {
   options: string[];
   has_diagram: boolean;
   diagram_s3_key?: string;
+  option_images?: Array<string | null>;
+  exam_profile?: string;
   saved_option?: string;
   saved_numerical?: number;
   is_marked?: boolean;
@@ -506,6 +509,7 @@ export default function PrepFreeXApp() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [modal, setModal] = useState<AssessmentKind | null>(null);
+  const [examConsent, setExamConsent] = useState(false);
 
   // Taxonomy states (API backed with synchronous canonical defaults)
   const [subject, setSubject] = useState('Physics');
@@ -859,7 +863,7 @@ export default function PrepFreeXApp() {
 
   // Exam Countdown Timer
   useEffect(() => {
-    if (!activeTest) return;
+    if (!activeTest || activeKind === 'Full-length Mock') return;
     const timer = window.setInterval(() => {
       setSeconds(s => {
         if (s <= 1) {
@@ -871,7 +875,30 @@ export default function PrepFreeXApp() {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeTest, activeAssessmentId]);
+  }, [activeTest, activeAssessmentId, activeKind]);
+
+  useEffect(() => {
+    const id = localStorage.getItem('prepfreex_active_mock');
+    if (!id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const status = await apiClient.getAssessmentStatus(id);
+        if (status.status !== 'IN_PROGRESS') {
+          if (status.status === 'SUBMITTED' && !cancelled) {
+            const result = await apiClient.getAssessmentResults(id);
+            if (!cancelled) { setActiveAssessmentId(id); setActiveKind('Full-length Mock'); setExamResults(result); setView('Performance'); }
+          }
+          localStorage.removeItem('prepfreex_active_mock'); return;
+        }
+        const data = await apiClient.getAssessmentQuestions(id);
+        if (cancelled || data.questions.length !== 75 || data.questions.some(q => q.exam_profile !== 'jee_main_2027')) return;
+        setActiveAssessmentId(id); setActiveKind('Full-length Mock'); setExamQuestions(data.questions);
+        setTotalDurationSeconds(status.duration_seconds); setSeconds(status.remaining_seconds); setActiveTest(true);
+      } catch { if (!cancelled) setToast('Could not restore the active mock. Reconnect and refresh to retry.'); }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   // Toast Auto-Dismiss
   useEffect(() => {
@@ -883,7 +910,7 @@ export default function PrepFreeXApp() {
 
   // Background Question Variant Sync: smoothly updates question slots as Groq generates variants in background
   useEffect(() => {
-    if (!activeTest || !activeAssessmentId) return;
+    if (!activeTest || !activeAssessmentId || activeKind === 'Full-length Mock') return;
 
     let syncCount = 0;
     const maxSyncs = 40; // Poll every 3.5s up to ~140s for large 25-question tests
@@ -960,6 +987,7 @@ export default function PrepFreeXApp() {
   // Handle Assessment Launch
   const launchTest = async () => {
     if (!modal) return;
+    if (modal === 'Full-length Mock' && !examConsent) return;
     const kind = modal;
     setModal(null);
     setIsGeneratingTest(true);
@@ -1003,6 +1031,10 @@ export default function PrepFreeXApp() {
         }
       }
 
+      if (kind === 'Full-length Mock') {
+        const blueprint = await apiClient.getAssessmentBlueprints();
+        if (blueprint.full_length_mock.exam_profile !== 'jee_main_2027') throw new Error('The JEE Main mock engine update is not live on the API yet. Please retry after the backend deployment.');
+      }
       const res = await apiClient.createAssessment({
         assessment_type: kind,
         subject: (subject || 'Physics').toUpperCase(),
@@ -1019,6 +1051,7 @@ export default function PrepFreeXApp() {
       // Fetch safe questions without answers
       const qData = await apiClient.getAssessmentQuestions(attemptId);
       setExamQuestions(qData.questions);
+      if (kind === 'Full-length Mock') localStorage.setItem('prepfreex_active_mock', attemptId);
       setQuestionIndex(0);
       setAnswers({});
       setMarked([]);
@@ -1097,7 +1130,7 @@ export default function PrepFreeXApp() {
   };
 
   const handleSubmitAssessment = async () => {
-    if (!activeAssessmentId) return;
+    if (!activeAssessmentId) return false;
     setIsSubmitting(true);
     try {
       await apiClient.submitAssessment(activeAssessmentId);
@@ -1111,8 +1144,10 @@ export default function PrepFreeXApp() {
       setShowSubmitModal(false);
       setView('Performance');
       setToast('Assessment scored successfully by backend engine.');
+      return true;
     } catch (err: any) {
       setToast(`Submission error: ${err.message || 'Error'}`);
+      return false;
     } finally {
       setIsSubmitting(false);
     }
@@ -1120,6 +1155,7 @@ export default function PrepFreeXApp() {
 
   const openAssessment = (kind: AssessmentKind) => {
     setModal(kind);
+    setExamConsent(false);
     const currSubj = subject || 'Physics';
     const currChap = chapter || getDefaultChapters(currSubj)[0]?.unit_code || 'PHYS_U01';
 
@@ -1232,6 +1268,17 @@ export default function PrepFreeXApp() {
   );
 
   // Active Exam Interface
+  if (activeTest && activeKind === 'Full-length Mock' && activeAssessmentId && currentQuestion) {
+    return <JeeMainExam key={activeAssessmentId} assessmentId={activeAssessmentId} questions={examQuestions} candidate={studentDash.student_name || 'Candidate'} onSubmit={handleSubmitAssessment} renderQuestion={(index, value, change) => {
+      const q = examQuestions[index];
+      return <><div className="cbt-question-body"><QuestionBody text={q.text} listI={q.list_i} listII={q.list_ii} /></div>
+        {q.has_diagram && <img className="cbt-diagram" src={apiClient.getDiagramUrl(q.diagram_s3_key || q.question_uid)} alt="Question diagram" onError={e => { e.currentTarget.alt = 'Diagram failed to load. Check your connection and refresh to retry.'; }} />}
+        {q.type !== 'numerical' && <div className="cbt-options">{q.options.map((option, i) => {
+          const key = String.fromCharCode(65 + i);
+          return <label className="cbt-option" key={key}><input type="radio" name={`cbt-${q.question_uid}`} checked={value === key} onClick={() => { if (value === key) change(''); }} onChange={() => change(key)} /><span>({key})</span><span><MathText>{option}</MathText>{q.option_images?.[i] && <img src={apiClient.getDiagramUrl(q.option_images[i]!)} alt={`Option ${key} diagram`} />}</span></label>;
+        })}</div>}</>;
+    }} />;
+  }
   if (activeTest && currentQuestion) {
     const elapsedSecs = Math.max(0, totalDurationSeconds - seconds);
     const activeSectionSubject = currentQuestion.subject;
@@ -3152,9 +3199,16 @@ export default function PrepFreeXApp() {
                     ))}
                   </div>
                   <p className="full-mock-disclaimer">
-                    All questions are allocated directly from our verified PostgreSQL question bank across all 64
-                    canonical chapters with balanced difficulty.
+                    Current-syllabus questions from the verified bank, weighted using available 2024–2026 PYQs.
+                    Difficulty matching is an estimate, not an NTA-calibrated score.
                   </p>
+                  <div className="cbt-instructions">
+                    <strong>Before you begin</strong>
+                    <p>One 180-minute timer covers all three subjects. Correct answers earn +4; incorrect answers lose 1 mark in both sections. Unanswered questions earn 0.</p>
+                    <p>Use Save &amp; Next or Mark for Review &amp; Next to save. Clicking the palette or switching sections does not save a draft. Saved answers marked for review are evaluated.</p>
+                    <p>Enter numerical answers as integers using the on-screen keypad. No calculator is provided. Time expiry automatically submits saved responses.</p>
+                    <label><input type="checkbox" checked={examConsent} onChange={e => setExamConsent(e.target.checked)} />I have read the instructions and am ready to begin.</label>
+                  </div>
                 </div>
               ) : (
                 <>
@@ -3329,7 +3383,7 @@ export default function PrepFreeXApp() {
                 <CheckCircle2 size={15} />
                 Authoritative server-side evaluation &amp; timing
               </span>
-              <button className="button button-primary" onClick={launchTest} disabled={isSubmitting}>
+              <button className="button button-primary" onClick={launchTest} disabled={isSubmitting || (modal === 'Full-length Mock' && !examConsent)}>
                 {isSubmitting ? 'Allocating questions...' : 'Start assessment'}
                 <ArrowRight size={16} />
               </button>
