@@ -119,3 +119,9 @@ def test_expired_attempt_is_finalized_when_resumed():
         status=api.get_assessment_status('attempt',user={'id':'u'})
     submit.assert_called_once_with('attempt',{'id':'u'})
     assert status['status']=='SUBMITTED' and status['remaining_seconds']==0
+
+def test_blueprint_advertises_the_actual_jee_main_marking():
+    blueprint=api.get_blueprints()['full_length_mock']
+    assert blueprint['duration_minutes']==180 and blueprint['total_questions']==75 and blueprint['total_marks']==300
+    assert all(s['mcq']==20 and s['numerical']==5 for s in blueprint['subjects'])
+    assert blueprint['marking']==dict(correct=4,incorrect_mcq=-1,incorrect_numerical=-1,unanswered=0)

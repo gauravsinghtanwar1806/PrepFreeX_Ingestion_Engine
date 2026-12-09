@@ -301,7 +301,7 @@ def get_blueprints():
                 {"name": "Chemistry", "questions": 25, "mcq": 20, "numerical": 5},
                 {"name": "Mathematics", "questions": 25, "mcq": 20, "numerical": 5}
             ],
-            "marking": {"correct": 4, "incorrect_mcq": -1, "incorrect_numerical": 0, "unanswered": 0}
+            "marking": {"correct": 4, "incorrect_mcq": -1, "incorrect_numerical": -1, "unanswered": 0}
         },
         "sectional": {
             "title": "Sectional Timed Assessment",
