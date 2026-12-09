@@ -1111,7 +1111,7 @@ def push_test_set_to_parity(x_reviewer: Optional[str] = Header(None, alias="X-Re
                    question_type, question_text_latex, options, correct_option, numerical_target,
                    solution_text_latex, has_diagram, diagram_s3_key, source_pdf
             FROM public.verified_questions
-            WHERE question_uid LIKE '%_set1_%'
+            WHERE question_uid ~ '_set[0-9]+_'
               AND question_uid NOT LIKE 'stg_%'
             ORDER BY question_uid;
         """)
@@ -1157,7 +1157,7 @@ def push_test_set_to_parity(x_reviewer: Optional[str] = Header(None, alias="X-Re
 
         cur.execute("""
             DELETE FROM public.verified_questions
-            WHERE question_uid LIKE '%_set1_%'
+            WHERE question_uid ~ '_set[0-9]+_'
               AND question_uid NOT LIKE 'stg_%';
         """)
 

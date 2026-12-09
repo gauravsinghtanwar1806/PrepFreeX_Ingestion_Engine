@@ -724,9 +724,9 @@ export default function PrepFreeXApp() {
     if (view === 'Test') {
       setTestLoading(true);
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-      fetch(`${apiBase}/api/v1/staging/verified-questions?search=_set1_&limit=500`)
+      fetch(`${apiBase}/api/v1/staging/verified-questions?search=_set&limit=500`)
         .then(r => r.json())
-        .then(data => setTestQuestions((data.questions || []).filter((q: any) => !String(q.question_uid || '').startsWith('stg_')).slice().reverse()))
+        .then(data => setTestQuestions((data.questions || []).filter((q: any) => /_set\d+_/.test(String(q.question_uid || '')) && !String(q.question_uid || '').startsWith('stg_')).slice().reverse()))
         .catch(err => console.error('Failed to load Test questions:', err))
         .finally(() => setTestLoading(false));
     }
