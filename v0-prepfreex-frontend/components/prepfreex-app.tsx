@@ -290,7 +290,7 @@ function MathText({ children, className = '' }: { children: any; className?: str
 
   const formattedText = useMemo(() => {
     if (!rawText || typeof rawText !== 'string') return '';
-    let t = rawText.replace(/\\n/g, '\n');
+    let t = rawText.replace(/\\n(?![a-z])/g, '\n');
     // Format multi-statement lists (Statements A-E) onto clean, readable separate lines
     t = t.replace(/([:.]\s*|\s+)([A-E])\.\s+/g, '\n$2. ');
     // Format concluding instructions onto clean separate line
@@ -358,7 +358,7 @@ function MathText({ children, className = '' }: { children: any; className?: str
         }
 
         // Plain text segment: parse bold markdown (**bold** or \textbf{bold}) and clean text
-        const cleanPart = part.replace(/\\text\{([^}]+)\}/g, '$1');
+        const cleanPart = part.replace(/\\{1,2}(?=\n|$)/g, '').replace(/\\text\{([^}]+)\}/g, '$1');
         const boldParts = cleanPart.split(/(\*\*[^*]+\*\*|\\textbf\{[^}]+\})/g);
 
         return (
@@ -402,10 +402,8 @@ function ExplanationCard({ explanation }: { explanation: string }) {
 
   // Unescape literal \n if present and clean up common OCR artifacts
   const normalized = explanation
-    .replace(/\\n/g, '\n')
-    .replace(/\xa0/g, ' ')
-    .replace(/\\textbf\{([^}]+)\}/g, '**$1**')
-    .replace(/\\mathbf\{([^}]+)\}/g, '**$1**');
+    .replace(/\\n(?![a-z])/g, '\n')
+    .replace(/\xa0/g, ' ');
 
   // Check if explanation has explicit section headers (e.g. **1. Governing Principle**, **2. ...**)
   const hasNumberedSections = /\*\*[0-9]+\.[^*]+\*\*/.test(normalized);
@@ -440,7 +438,7 @@ function ExplanationCard({ explanation }: { explanation: string }) {
             <Sparkles size={16} />
             <span>Step-by-step Solution Review</span>
           </div>
-          <span className="explanation-card-badge">JEE Academic Verification</span>
+          <span className="explanation-card-badge">Saved solution</span>
         </div>
         <div className="explanation-card-body">
           {sections.map((sec, i) => {
@@ -457,11 +455,7 @@ function ExplanationCard({ explanation }: { explanation: string }) {
                   <strong>{sec.title}</strong>
                 </div>
                 <div className="explanation-section-content">
-                  {sec.content.split(/\n{2,}/).map((p, pIdx) => (
-                    <p key={pIdx} className="explanation-para">
-                      <MathText>{p}</MathText>
-                    </p>
-                  ))}
+                  <div className="explanation-para"><MathText>{sec.content}</MathText></div>
                 </div>
               </div>
             );
@@ -472,7 +466,6 @@ function ExplanationCard({ explanation }: { explanation: string }) {
   }
 
   // Standard non-sectioned explanation: render formatted paragraphs
-  const paragraphs = normalized.split(/\n{2,}/).filter(p => p.trim());
   return (
     <div className="explanation-card">
       <div className="explanation-card-header">
@@ -480,14 +473,10 @@ function ExplanationCard({ explanation }: { explanation: string }) {
           <Sparkles size={16} />
           <span>Step-by-step Solution Review</span>
         </div>
-        <span className="explanation-card-badge">Verified Solution</span>
+        <span className="explanation-card-badge">Saved solution</span>
       </div>
       <div className="explanation-card-body">
-        {paragraphs.map((p, pIdx) => (
-          <p key={pIdx} className="explanation-para">
-            <MathText>{p}</MathText>
-          </p>
-        ))}
+        <div className="explanation-para"><MathText>{normalized}</MathText></div>
       </div>
     </div>
   );

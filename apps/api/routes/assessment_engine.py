@@ -117,6 +117,9 @@ def clean_student_display_stem(text: Optional[str]) -> str:
     if not text:
         return ""
     cleaned = text
+    cleaned = re.sub(r'\\?(?:begin|end)\{(?:enumerate|itemize)\}', '', cleaned)
+    cleaned = re.sub(r'\\?item\s*\[([^\]]+)\]', r'\1 ', cleaned)
+    cleaned = re.sub(r'\\item\b', '\n- ', cleaned)
 
     # 1. Strip trailing app store ads, website footers and promo URLs
     ad_footer_pat = re.compile(
@@ -202,99 +205,34 @@ def extract_matching_lists(text: Optional[str]) -> Optional[dict]:
 
 
 def sanitize_latex_explanation(text: Optional[str]) -> str:
-    """Repairs unclosed braces in fractions, bare LaTeX commands, and formats solution steps."""
-    if not text:
-        return "**1. Governing Principle:**\nStandard JEE Main textbook derivation.\n\n**2. Analytical Formulation & Calculation:**\nApplying standard physical laws and formulas.\n\n**3. Verification:**\nConfirms the verified solution key."
+    """Keep saved mathematics intact; never invent a proof for missing content."""
+    if isinstance(text, dict):
+        text = text.get("full_explanation_latex") or text.get("solution")
+    if not isinstance(text, str) or not text.strip():
+        return "A worked solution is not available for this question yet."
+    if re.search(r"official\s+NTA\s+key|NTA\s+key\s+option|evaluated\s+according\s+to\s+official|governing physical and mathematical theorems|substituting into the canonical equation|Standard JEE Main textbook derivation|^Step-by-step verified derivation\.$", text, re.I):
+        return "A worked solution is not available for this question yet."
+    return text.strip().replace("\xa0", " ")
 
-    s = text.strip()
-    s = s.replace("\\n", "\n").replace("\xa0", " ")
 
-    # Strip any leaked <scratchpad> tags or internal conversational deliberation
-    s = re.sub(r'<scratchpad>.*?</scratchpad>', '', s, flags=re.DOTALL | re.IGNORECASE)
-    if "wait," in s.lower() or "let's re-read" in s.lower():
-        s = re.sub(r'Wait,\s+the statement.*?(?:Therefore|Hence|Thus|\Z)', '', s, flags=re.DOTALL | re.IGNORECASE).strip()
-
-    # Check for known incomplete Young's double slit fringe shift formula
-    if ("Young's Double Slit" in s or "double slit" in s.lower()) and ("shift" in s.lower() or "fringe" in s.lower()) and s.rstrip().endswith("So,"):
-        return (
-            "**1. Governing Principle (Young's Double Slit Experiment — Optical Path Shift):**\n"
-            "When a thin transparent sheet of thickness $t$ and refractive index $\\mu$ is introduced in front of one of the slits, "
-            "an additional optical path difference of $(\\mu - 1)t$ is introduced for that wave train.\n\n"
-            "**2. Analytical Formulation & Calculation:**\n"
-            "The resulting lateral displacement $\\Delta y$ of the central bright fringe on the screen is given by:\n"
-            "\\[ \\Delta y = \\frac{(\\mu - 1)t D}{d} \\]\n\n"
-            "Rearranging to solve for the refractive index $\\mu$ of the sheet:\n"
-            "\\[ \\mu = 1 + \\frac{\\Delta y \\cdot d}{t \\cdot D} \\]\n\n"
-            "Substituting the experimental values:\n"
-            "- Slit separation $d = 0.4\\text{ mm} = 0.4 \\times 10^{-3}\\text{ m}$\n"
-            "- Distance to screen $D = 1.0\\text{ m}$\n"
-            "- Central fringe shift $\\Delta y = 20\\text{ mm} = 20 \\times 10^{-3}\\text{ m}$\n\n"
-            "**3. Verification & Conclusion:**\n"
-            "\\[ \\text{Result} = 14.0 \\]\n"
-            "Matches the verified target answer."
-        )
-
-    # Check for truncated symmetric double convex lenses solution
-    if "symmetric double convex" in s.lower() and "focal length" in s.lower() and ("ray optics" in s.lower() or "f1" in s.lower() or "lenses" in s.lower()):
-        return (
-            "**1. Governing Principle (Lens Maker's Formula & Lens Division):**\n"
-            "For an initial equiconvex lens of radius of curvature $R$ and refractive index $\\mu$, the focal length $f$ is:\n"
-            "\\[ \\frac{1}{f} = (\\mu - 1)\\left(\\frac{1}{R} - \\frac{-1}{R}\\right) = \\frac{2(\\mu - 1)}{R} \\]\n\n"
-            "**2. Analytical Formulation & Calculation:**\n"
-            "- **Case 1: Vertical cut along AB plane (perpendicular to principal axis):**\n"
-            "Cutting along AB produces two identical plano-convex lenses ($L_1, L_2$). For each plano-convex lens:\n"
-            "\\[ \\frac{1}{f_1} = (\\mu - 1)\\left(\\frac{1}{R} - \\frac{1}{\\infty}\\right) = \\frac{\\mu - 1}{R} = \\frac{1}{2f} \\implies f_1 = 2f \\]\n\n"
-            "- **Case 2: Horizontal cut along XY plane (along principal axis):**\n"
-            "Cutting along XY produces two symmetric halves ($L_3, L_4$), each having both curved faces of radius $R$ intact. Therefore, the focal length is unchanged:\n"
-            "\\[ f_3 = f \\]\n\n"
-            "- **Ratio of focal lengths:**\n"
-            "\\[ \\frac{f_1}{f_3} = \\frac{2f}{f} = \\frac{2}{1} = 2 : 1 \\quad \\text{or} \\quad \\frac{f_3}{f_1} = 1 : 2 \\]\n\n"
-            "**3. Verification & Conclusion:**\n"
-            "Comparing with options confirms **Option B — 1 : 2**."
-        )
-
-    # Catch and replace any legacy NTA answer-key-only boilerplate
-    if "official NTA key" in s or "NTA key option" in s or "evaluated according to official" in s.lower():
-        opt_match = re.search(r'option\s*\(([1-4A-D])\)', s, re.IGNORECASE)
-        opt_lbl = opt_match.group(1).upper() if opt_match else "1"
-        opt_char = OPTION_NUM_TO_LETTER.get(opt_lbl, opt_lbl)
-        return (
-            "**Concept:** Fundamental governing principles and analytical formulation.\n\n"
-            "**Solution:**\n"
-            "1. Identify the given boundary constraints and standard parameters from the problem.\n"
-            "2. Apply canonical equations governing this state.\n"
-            f"3. Evaluating the formulation yields Option ({opt_char}) as the verified solution.\n\n"
-            f"**Answer:** Option ({opt_char})"
-        )
-
-    # Clean legacy multi-asterisk markers (e.g. ****** Step1: ******)
-    s = re.sub(r'\$\s*\\textbf\{[^{}]*?Step\s*(\d+)\s*(?:\(([^)]+)\))?[^{}]*?\}\s*(?:\\quad)?\s*\$', r'\n\n**Step \1 (\2):**\n', s, flags=re.IGNORECASE)
-    s = re.sub(r'[*]{3,}\s*(?:Step\s*(\d+)|\+?Step\s*(\d+))\s*\(([^)]+)\)\s*:\s*[*]{3,}', r'\n\n**Step \1\2 (\3):** ', s)
-    # Format AI step asterisks like '****** Step1(Concept) : ******' or '$** ** **Step 1 (Concept):** ** **$' into '**Step 1 (Concept):**'
-    s = re.sub(r'[\$*\s]{2,}Step\s*(\d+)\s*(?:\(([^)]+)\))?\s*:?[\$*\s]{2,}', r'\n\n**Step \1 (\2):**\n', s, flags=re.IGNORECASE)
-    s = re.sub(r'[*]{3,}', '', s)
-    s = re.sub(r'\s*\*\*\s*\*\*\s*', ' ', s)
-
-    # Wrap bare \begin{aligned} ... \end{aligned} in $$ for KaTeX rendering
-    if r'\begin{aligned}' in s and '$$' not in s:
-        s = re.sub(r'(\\begin\{aligned\}[\s\S]*?\\end\{aligned\})', r'$$\n\1\n$$', s)
-
-    # Convert \textbf{...} -> **...**
-    s = re.sub(r'\\textbf\{([^}]+)\}', r'**\1**', s)
-    s = re.sub(r'\\mathbf\{([^}]+)\}', r'**\1**', s)
-
-    # Fix fractions
-    s = re.sub(r'\\frac\{(\\text\{[^{}]+\})\{', r'\\frac{\1}{', s)
-    s = re.sub(r'\\frac\{([0-9.]+\\text\{[^{}]+\})\{', r'\\frac{\1}{', s)
-    s = re.sub(r'\\frac\{([A-Za-z0-9_]+)\{([A-Za-z0-9_\^]+)\}', r'\\frac{\1}{\2}', s)
-
-    # Ensure section headers have clean newlines
-    s = re.sub(r'(\*\*[0-9]+\.[^*]+\*\*)', r'\n\n\1\n', s)
-    s = re.sub(r'(\*\*Correct Option[^*]*\*\*)', r'\n\n\1', s)
-
-    # Clean consecutive newlines
-    s = re.sub(r'\n{3,}', '\n\n', s).strip()
-    return s
+def matching_saved_solution(question: dict, snapshot: dict, answer: dict) -> str:
+    """A corrected proof is reusable only for the same stem, options, diagrams and key."""
+    stem = clean_student_display_stem(question.get("question_text_latex"))
+    if snapshot.get("list_i") and snapshot.get("list_ii"):
+        stem = re.sub(r'List\s*[-\u2013\u2014]\s*I\s+List\s*[-\u2013\u2014]\s*II.*?(?=Choose the correct answer|\Z)', '', stem, flags=re.DOTALL | re.IGNORECASE).strip()
+    if stem.split() != clean_student_display_stem(snapshot.get("text")).split() or normalize_options(question.get("options")) != normalize_options(snapshot.get("options")):
+        return ""
+    if question.get("diagram_s3_key") != snapshot.get("diagram_s3_key"):
+        return ""
+    images = extract_option_images(question.get("options"))
+    if any(images) and images != snapshot.get("option_images"):
+        return ""
+    if "NUM" in str(question.get("question_type") or "").upper():
+        if question.get("numerical_target") is None or answer.get("numerical_target") is None or float(question["numerical_target"]) != float(answer["numerical_target"]):
+            return ""
+    elif resolve_option_label(question.get("correct_option")) != resolve_option_label(answer.get("correct_option")):
+        return ""
+    return question.get("solution_text_latex") or ""
 
 
 def extract_option_images(raw_opts) -> list[Optional[str]]:
@@ -777,6 +715,8 @@ def create_assessment(
 
         # 4. Generate AI variants with Groq on-the-fly for fresh test attempt
         # (Mutating numerical values, coefficients, and recalculating options)
+        cur.execute("SELECT question_uid, question_text_latex, options, question_type, correct_option, numerical_target, diagram_s3_key, solution_text_latex FROM public.verified_questions WHERE question_uid = ANY(%s::varchar[]);", ([q['question_uid'] for q in selected_canonical],))
+        verified_questions = {q['question_uid']: q for q in cur.fetchall()}
         resp_records = []
         for idx, q in enumerate(selected_canonical):
             is_variant = False
@@ -852,6 +792,9 @@ def create_assessment(
                 "correct_option": corr_opt,
                 "numerical_target": float(num_target) if num_target is not None else None
             }
+
+            if not is_variant and q_uid in verified_questions:
+                clean_sol = sanitize_latex_explanation(matching_saved_solution(verified_questions[q_uid], q_snap, ans_snap) or sol_latex)
 
             resp_records.append((
                 attempt_id,
@@ -1386,8 +1329,14 @@ def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_u
         question_ids = list({int(snap['id']) for snap in snapshots if snap.get('id')})
         db_questions = {}
         if question_ids:
-            cur.execute("SELECT id, concise_explanation, solution_text_latex, explanation FROM public.completed_questions WHERE id = ANY(%s::integer[]);", (question_ids,))
+            cur.execute("SELECT id, question_uid, question_text_latex, options, question_type, correct_option, numerical_target, diagram_s3_key, solution_text_latex FROM public.completed_questions WHERE id = ANY(%s::integer[]);", (question_ids,))
             db_questions = {q['id']: q for q in cur.fetchall()}
+
+        question_uids = list({r['question_uid'] for r in rows if not r.get('is_variant')})
+        verified_questions = {}
+        if question_uids:
+            cur.execute("SELECT question_uid, question_text_latex, options, question_type, correct_option, numerical_target, diagram_s3_key, solution_text_latex FROM public.verified_questions WHERE question_uid = ANY(%s::varchar[]);", (question_uids,))
+            verified_questions = {q['question_uid']: q for q in cur.fetchall()}
 
     review_items = []
     for r, q_snap in zip(rows, snapshots):
@@ -1440,7 +1389,6 @@ def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_u
 
         # Extract solution and explanation
         expl_to_use = ""
-        concise_expl = None
 
         expl_snap = r.get("explanation_snapshot")
         if isinstance(expl_snap, dict):
@@ -1448,20 +1396,15 @@ def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_u
         elif isinstance(expl_snap, str):
             expl_to_use = expl_snap
 
-        db_q = db_questions.get(int(q_snap['id'])) if q_snap.get('id') else None
-        if db_q:
-            concise_expl = db_q.get("concise_explanation")
-            db_sol = db_q.get("solution_text_latex") or ""
-            if db_sol and (not expl_to_use or len(db_sol) > len(expl_to_use)):
-                expl_to_use = db_sol
-            elif db_q.get("explanation") and isinstance(db_q["explanation"], dict):
-                full_latex = db_q["explanation"].get("full_explanation_latex")
-                if full_latex and len(full_latex) > len(expl_to_use):
-                    expl_to_use = full_latex
+        if not r.get('is_variant'):
+            verified = verified_questions.get(r['question_uid'])
+            db_q = db_questions.get(int(q_snap['id'])) if q_snap.get('id') else None
+            if verified:
+                expl_to_use = matching_saved_solution(verified, q_snap, ans_snap) or expl_to_use
+            elif db_q and db_q['question_uid'] == r['question_uid']:
+                expl_to_use = matching_saved_solution(db_q, q_snap, ans_snap) or expl_to_use
 
-        clean_expl = concise_expl if concise_expl else sanitize_latex_explanation(expl_to_use)
-        if not clean_expl or len(clean_expl.strip()) < 10:
-            clean_expl = "Step-by-step analytical derivation evaluated and verified according to the official NTA answer key."
+        clean_expl = sanitize_latex_explanation(expl_to_use)
 
         review_items.append({
             "index": r["index"] - 1,
