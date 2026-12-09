@@ -13,7 +13,7 @@ SUBJECTS = ('PHYSICS', 'CHEMISTRY', 'MATHEMATICS')
 PROFILE_ID = 'jee_main_2027'
 DELETED_UNITS = {'CHEM_U02','CHEM_U10','CHEM_U12','CHEM_U13','CHEM_U14','CHEM_U18','CHEM_U25','CHEM_U27','MATH_U15'}
 DELETED_TOPICS = {'MATH_U05_T01','MATH_U11_T04','MATH_U12_T04','MATH_U16_T02','PHYS_U17_T04'}
-DELETED_CONTENT = re.compile(r'\b(?:mathematical induction|Rolle.?s|Lagrange.?s mean value|scalar triple|vector triple|equation of (?:the )?plane|radioactiv\w*|half.life|decay constant|Davisson|Doppler|cyclotron|transistor|amplitude modulation|frequency modulation|number of spheres|troposphere|stratosphere|mesosphere|thermosphere|exosphere)\b',re.I)
+DELETED_CONTENT = re.compile(r'\b(?:mathematical induction|Rolle.?s|Lagrange.?s mean value|scalar triple|vector triple|equation of (?:the )?plane|radioactiv\w*|Davisson|Doppler|cyclotron|transistor|amplitude modulation|frequency modulation|number of spheres|troposphere|stratosphere|mesosphere|thermosphere|exosphere)\b',re.I)
 
 
 @lru_cache(maxsize=1)
@@ -30,6 +30,8 @@ def in_syllabus(row):
         return False
     stem=row.get('question_text_latex') or ''
     if DELETED_CONTENT.search(stem):
+        return False
+    if row.get('subject')=='PHYSICS' and re.search(r'half.life|decay constant',stem,re.I):
         return False
     if row.get('unit_code')=='PHYS_U20' and not re.search(r'caliper|screw gauge|pendulum|modulus|surface tension|meter bridge|metre bridge|ohm|galvanometer|voltmeter|ammeter|focal length|resonance tube|experiment|measurement',stem,re.I):
         return False
@@ -68,7 +70,8 @@ def identity(row):
 
 
 def recent_year(row):
-    if row.get('source_year') in (2024,2025,2026):return row['source_year']
+    if row.get('source_year') is not None:
+        return row['source_year'] if row['source_year'] in (2024,2025,2026) else None
     match=re.search(r'(?<!\d)(202[456])(?!\d)',row.get('source_pdf') or '')
     return int(match[1]) if match else None
 

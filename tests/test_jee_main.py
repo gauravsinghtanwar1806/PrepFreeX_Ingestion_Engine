@@ -38,6 +38,8 @@ def test_deleted_syllabus_and_bad_keys_are_excluded():
     assert j.section(dict(row,question_type='MULTIPLE_CHOICE')) is None
     assert j.section(dict(row,correct_option='E')) is None
     assert j.in_syllabus(dict(row,unit_code='PHYS_U20',primary_topic_code='PHYS_U20_T01',question_text_latex='A Vernier caliper reading'))
+    assert j.in_syllabus(dict(row,subject='CHEMISTRY',unit_code='CHEM_U09',primary_topic_code='CHEM_U09_T03',question_text_latex='The half-life of a first-order chemical reaction'))
+    assert j.recent_year(dict(row,source_year=2015,source_pdf='2024 PYQ book.pdf')) is None
 
 def cursor_for(attempt,response):
     class Cursor:
