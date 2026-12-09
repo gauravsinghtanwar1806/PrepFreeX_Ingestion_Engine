@@ -1,0 +1,52 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const req = require('node:module').createRequire(path.resolve('v0-prepfreex-frontend/package.json'));
+const ts = req('typescript');
+const React = req('react');
+const { renderToStaticMarkup } = req('react-dom/server');
+const source = fs.readFileSync('v0-prepfreex-frontend/components/staging-review.tsx','utf8');
+const file = ts.createSourceFile('staging.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+let helper, filter, save;
+const previews = [];
+function visit(node) {
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'optionsWithEditedText') helper = node;
+  if (ts.isVariableDeclaration(node) && node.name.getText(file) === 'validOptions') filter = node.initializer;
+  if (ts.isVariableDeclaration(node) && node.name.getText(file) === 'handleSaveStagedEdit') save = node.initializer;
+  if (ts.isJsxExpression(node) && ['Question diagram preview','Option ${optLetter} image preview'].some(text => node.getText(file).includes(text)) && (node.getText(file).startsWith('{q.diagram_s3_key &&') || node.getText(file).startsWith('{opts[optIdx]?.image_s3_key &&'))) previews.push(node);
+  ts.forEachChild(node,visit);
+}
+visit(file);
+assert(helper && filter && save);
+assert.equal(previews.length,2);
+const compile = (code, env={}) => vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.React}}).outputText,env);
+const edit = compile(helper.getText(file)+'; optionsWithEditedText;');
+const opts = 'ABCD'.split('').map(key => ({key,text:'',image_s3_key:`question-assets/test/opt_${key}.png`}));
+const edited = edit(opts,['new text','','','']);
+assert.equal(edited[0].text,'new text');
+assert.deepEqual(Array.from(edited,o=>o.image_s3_key),opts.map(o=>o.image_s3_key));
+assert.equal(edit(JSON.stringify(opts),['','','',''])[3].image_s3_key,opts[3].image_s3_key);
+assert.equal(edit(['legacy option'],['corrected'])[0].image_s3_key,null);
+assert.equal(edit(['legacy option'],['corrected'])[0].key,'A');
+assert.equal(compile('const value = '+filter.getText(file)+'; value;', {opts}).length,4);
+assert.equal(compile('const value = '+filter.getText(file)+'; value;', {opts:[{text:'',image_s3_key:null}]}).length,0);
+const q={id:2384,options:opts,diagram_s3_key:'question-assets/test/stem.png',has_diagram:false};
+const html=compile('const value = <>'+previews.map(n=>n.getText(file)).join('')+'</>; value;', {React,q,opts,optIdx:0,optLetter:'A',API_BASE:'https://example.test'});
+const markup=renderToStaticMarkup(html);
+assert(markup.includes('Question diagram preview'));
+assert(markup.includes('Option A image preview'));
+assert(markup.includes('stem.png'));
+assert(markup.includes('opt_A.png'));
+
+(async()=>{
+  let payload;
+  const env={optionsWithEditedText:edit,questions:[q],canonicalTaxonomy:{Physics:[{unit_code:'PHYS_U17',chapter_name:'Dual Nature',topics:[{topic_code:'T1',topic_name:'Photoelectric'}]}]},editStagedSubject:'Physics',editStagedUnit:'PHYS_U17',editStagedTopic:'T1',editStagedType:'SINGLE_CHOICE',editStagedStem:'Stem',editStagedOptions:['','','',''],editStagedCorrectOption:'B',editStagedSolution:'Solution',API_BASE:'https://example.test',reviewer:'Gaurav',fetch:async(url,request)=>{payload=JSON.parse(request.body);return {ok:true,json:async()=>({question:q})};},setTimeout:()=>{},console};
+  for(const setter of ['setSavingStagedEdit','setQuestions','setEditingStagedId','setStagedToast'])env[setter]=()=>{};
+  const handler=compile('const handler = '+save.getText(file)+'; handler;',env);
+  await handler(2384);
+  assert.deepEqual(payload.options.map(o=>o.image_s3_key),opts.map(o=>o.image_s3_key));
+  assert.equal(payload.correct_option,'B');
+  assert(!('diagram_s3_key' in payload));
+  console.log('Staging image checks passed: image-only options, stem/option edit previews, and saving image references.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

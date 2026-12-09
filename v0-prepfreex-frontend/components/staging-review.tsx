@@ -13,6 +13,15 @@ import {
   Award, ShieldCheck, Sparkles
 } from 'lucide-react';
 
+function optionsWithEditedText(options: any, texts: string[]) {
+  const original = Array.isArray(options) ? options : (typeof options === 'string' ? JSON.parse(options || '[]') : []);
+  return texts.map((text, i) => ({
+    ...(typeof original[i] === 'object' ? original[i] : {}),
+    key: String.fromCharCode(65 + i), text,
+    image_s3_key: original[i]?.image_s3_key || null,
+  }));
+}
+
 function parseMatchingQuestion(text: string) {
   if (!text) return null;
 
@@ -363,7 +372,8 @@ export function StagingReviewView() {
   const handleSaveEdit = async (question_uid: string) => {
     setSavingEdit(true);
     try {
-      const formattedOptions = editOptions.map(t => ({ text: t }));
+      const original = dbQuestions.find(q => q.question_uid === question_uid);
+      const formattedOptions = optionsWithEditedText(original?.options, editOptions);
       const res = await fetch(`${API_BASE}/api/v1/staging/database-questions/${encodeURIComponent(question_uid)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'X-Reviewer': reviewer },
@@ -454,11 +464,7 @@ export function StagingReviewView() {
         question_text_latex: editStagedStem,
         options: isNumerical
           ? []
-          : editStagedOptions.map((opt, i) => ({
-              key: String.fromCharCode(65 + i),
-              text: opt,
-              image_s3_key: null
-            })),
+          : optionsWithEditedText(questions.find(q => q.id === qid)?.options, editStagedOptions),
         correct_option: isNumerical ? null : editStagedCorrectOption,
         numerical_target: isNumerical && !Number.isNaN(parsedNum) ? parsedNum : null,
         solution_text_latex: editStagedSolution,
@@ -1328,6 +1334,13 @@ export function StagingReviewView() {
                         </div>
 
                         {/* STEM EDIT */}
+                        {q.diagram_s3_key && (
+                          <img
+                            src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`}
+                            alt="Question diagram preview"
+                            className="max-h-60 max-w-full rounded border border-slate-200 bg-white object-contain p-2"
+                          />
+                        )}
                         <div className="space-y-1">
                           <div className="flex items-center justify-between">
                             <label className="text-[11px] font-bold text-slate-600 uppercase">
@@ -1389,6 +1402,13 @@ export function StagingReviewView() {
                                         <div className="text-xs text-slate-700 pt-0.5">
                                           <MathSpan text={optText} />
                                         </div>
+                                      )}
+                                      {opts[optIdx]?.image_s3_key && (
+                                        <img
+                                          src={`${API_BASE}/api/v1/images/${encodeURIComponent(opts[optIdx].image_s3_key)}/raw`}
+                                          alt={`Option ${optLetter} image preview`}
+                                          className="max-h-48 max-w-full rounded border border-slate-200 bg-white object-contain p-1"
+                                        />
                                       )}
                                     </div>
                                   </div>
@@ -1470,13 +1490,12 @@ export function StagingReviewView() {
                         </div>
 
                         {/* DIAGRAM */}
-                        {q.has_diagram && q.diagram_s3_key && (
+                        {q.diagram_s3_key && (
                           <div className="p-2 border border-slate-200 rounded-lg max-w-md bg-white my-2">
                             <img
                               src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`}
                               alt="Question Diagram"
                               className="max-h-60 mx-auto rounded object-contain"
-                              onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
                             />
                           </div>
                         )}
@@ -1512,7 +1531,7 @@ export function StagingReviewView() {
                           const isNumerical = q.question_type === 'NUMERICAL' || q.question_type === 'NUMERICAL_VALUE' || q.question_type === 'INTEGER' || q.question_type === 'INTEGER_ANSWER' || q.question_type === 'FILL_IN_THE_BLANK';
                           const validOptions = opts.filter((opt: any) => {
                             const t = typeof opt === 'string' ? opt : (opt?.text || '');
-                            return t.trim().length > 0;
+                            return t.trim().length > 0 || Boolean(typeof opt === 'object' && opt?.image_s3_key);
                           });
                           const hasValidOptions = validOptions.length > 0;
 
@@ -2107,13 +2126,12 @@ export function StagingReviewView() {
                     </div>
 
                     {/* DIAGRAM */}
-                    {q.has_diagram && q.diagram_s3_key && (
+                    {q.diagram_s3_key && (
                       <div className="p-2 border border-slate-200 rounded-lg max-w-md bg-white">
                         <img 
                           src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`} 
                           alt="Question Diagram" 
                           className="max-h-60 mx-auto rounded object-contain"
-                          onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
                         />
                       </div>
                     )}
