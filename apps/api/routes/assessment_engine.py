@@ -1297,7 +1297,7 @@ def get_assessment_results(assessment_id: str, user: dict = Depends(get_current_
 
 @router.get("/{assessment_id}/review")
 def get_assessment_review(assessment_id: str, user: dict = Depends(get_current_user)):
-    """Provides post-submission review showing student's answer, correct key, and step-by-step solution."""
+    """Provides post-submission review with the latest compatible verified solution, preserving variant-specific proofs."""
     with get_db_cursor() as cur:
         cur.execute("SELECT status FROM public.assessment_attempts WHERE attempt_id = %s;", (assessment_id,))
         att = cur.fetchone()
