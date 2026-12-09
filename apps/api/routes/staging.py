@@ -600,7 +600,7 @@ def list_database_questions(
     topic_code: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     verified_status: Optional[str] = Query("UNVERIFIED"),
-    limit: int = Query(25, ge=1, le=100),
+    limit: int = Query(25, ge=1, le=500),
     offset: int = Query(0, ge=0)
 ):
     """
@@ -1043,7 +1043,7 @@ def list_verified_questions(
     method: Optional[str] = Query(None),
     verified_by: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
-    limit: int = Query(25, ge=1, le=100),
+    limit: int = Query(25, ge=1, le=500),
     offset: int = Query(0, ge=0)
 ):
     """

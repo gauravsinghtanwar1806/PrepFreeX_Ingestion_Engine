@@ -685,7 +685,7 @@ export default function PrepFreeXApp() {
     if (view === 'Test') {
       setTestLoading(true);
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-      fetch(`${apiBase}/api/v1/staging/verified-questions?search=_set1_&limit=100`)
+      fetch(`${apiBase}/api/v1/staging/verified-questions?search=_set1_&limit=250`)
         .then(r => r.json())
         .then(data => setTestQuestions((data.questions || []).slice().reverse()))
         .catch(err => console.error('Failed to load Test questions:', err))
