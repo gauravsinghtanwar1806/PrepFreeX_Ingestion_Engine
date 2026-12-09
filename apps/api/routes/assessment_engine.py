@@ -291,7 +291,7 @@ def get_blueprints():
     return {
         "full_length_mock": {
             "exam_profile": jee_main.PROFILE_ID,
-            "selection_reference": {"years": [2024,2025,2026], "weightage_status": jee_main.profile()['weightage_status'], "difficulty_status": jee_main.profile()['difficulty_status']},
+            "selection_reference": {"years": [2024,2025,2026], "reference_version": jee_main.profile()['reference_version'], "counts_by_subject_year": {s: p['reference_counts_by_year'] for s,p in jee_main.profile()['subjects'].items()}, "weightage_status": jee_main.profile()['weightage_status'], "difficulty_status": jee_main.profile()['difficulty_status']},
             "title": "JEE Main Paper 1",
             "total_questions": 75,
             "total_marks": 300,
