@@ -8,17 +8,18 @@ const React = req('react');
 const { renderToStaticMarkup } = req('react-dom/server');
 const source = fs.readFileSync('v0-prepfreex-frontend/components/staging-review.tsx','utf8');
 const file = ts.createSourceFile('staging.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-let helper, filter, save;
+let helper, filter, save, imageComponent;
 const previews = [];
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'optionsWithEditedText') helper = node;
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'ReviewImage') imageComponent = node;
   if (ts.isVariableDeclaration(node) && node.name.getText(file) === 'validOptions') filter = node.initializer;
   if (ts.isVariableDeclaration(node) && node.name.getText(file) === 'handleSaveStagedEdit') save = node.initializer;
   if (ts.isJsxExpression(node) && ['Question diagram preview','Option ${optLetter} image preview'].some(text => node.getText(file).includes(text)) && (node.getText(file).startsWith('{q.diagram_s3_key &&') || node.getText(file).startsWith('{opts[optIdx]?.image_s3_key &&'))) previews.push(node);
   ts.forEachChild(node,visit);
 }
 visit(file);
-assert(helper && filter && save);
+assert(helper && filter && save && imageComponent);
 assert.equal(previews.length,2);
 const compile = (code, env={}) => vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.React}}).outputText,env);
 const edit = compile(helper.getText(file)+'; optionsWithEditedText;');
@@ -32,12 +33,29 @@ assert.equal(edit(['legacy option'],['corrected'])[0].key,'A');
 assert.equal(compile('const value = '+filter.getText(file)+'; value;', {opts}).length,4);
 assert.equal(compile('const value = '+filter.getText(file)+'; value;', {opts:[{text:'',image_s3_key:null}]}).length,0);
 const q={id:2384,options:opts,diagram_s3_key:'question-assets/test/stem.png',has_diagram:false};
-const html=compile('const value = <>'+previews.map(n=>n.getText(file)).join('')+'</>; value;', {React,q,opts,optIdx:0,optLetter:'A',API_BASE:'https://example.test'});
+const ReviewImage=compile(imageComponent.getText(file)+'; ReviewImage;', {React,useState:React.useState});
+const html=compile('const value = <>'+previews.map(n=>n.getText(file)).join('')+'</>; value;', {React,ReviewImage,q,opts,optIdx:0,optLetter:'A',API_BASE:'https://example.test'});
 const markup=renderToStaticMarkup(html);
 assert(markup.includes('Question diagram preview'));
 assert(markup.includes('Option A image preview'));
 assert(markup.includes('stem.png'));
 assert(markup.includes('opt_A.png'));
+assert(markup.includes('loading="lazy"'));
+let state=[], cursor=0;
+const TestImage=compile(imageComponent.getText(file)+'; ReviewImage;', {React,useState:initial=>{
+  const index=cursor++; if (!(index in state)) state[index]=initial;
+  return [state[index],next=>{state[index]=typeof next==='function'?next(state[index]):next;}];
+}});
+const renderImage=()=>{cursor=0;return TestImage({src:'https://example.test/image/raw',alt:'Circuit',className:'diagram'});};
+let image=renderImage();
+assert.equal(image.props.loading,'lazy');
+image.props.onError();
+const error=renderImage();
+assert.equal(error.props.role,'status');
+const retry=error.props.children.find(child=>child?.type==='button');
+let stopped=false;retry.props.onClick({stopPropagation:()=>{stopped=true;}});
+assert(stopped);
+assert.equal(renderImage().props.src,'https://example.test/image/raw?retry=1');
 
 (async()=>{
   let payload;

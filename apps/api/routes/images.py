@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import io
 from fastapi import APIRouter, HTTPException, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
 import boto3
 from botocore.config import Config
 import cv2
@@ -167,6 +166,6 @@ def stream_image(asset_id: str):
         storage = get_storage()
         data = storage.get_object(bucket_name, asset["object_key"])
         cleaned_data = remove_diagram_watermark(data)
-        return StreamingResponse(io.BytesIO(cleaned_data), media_type="image/png")
+        return Response(cleaned_data, media_type="image/png", headers={"Cache-Control": "public, max-age=300"})
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Image could not be retrieved from storage: {e}")

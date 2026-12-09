@@ -13,6 +13,24 @@ import {
   Award, ShieldCheck, Sparkles
 } from 'lucide-react';
 
+function ReviewImage({ src, alt, className }: { src: string; alt: string; className: string }) {
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  return failed ? (
+    <div role="status" className="text-xs text-amber-800 p-2">
+      {alt} could not load.{' '}
+      <button type="button" className="underline font-semibold" onClick={event => {
+        event.stopPropagation();
+        setAttempt(value => value + 1);
+        setFailed(false);
+      }}>Retry image</button>
+    </div>
+  ) : (
+    <img src={attempt ? `${src}?retry=${attempt}` : src} alt={alt} className={className}
+      loading="lazy" decoding="async" onError={() => setFailed(true)} />
+  );
+}
+
 function optionsWithEditedText(options: any, texts: string[]) {
   const original = Array.isArray(options) ? options : (typeof options === 'string' ? JSON.parse(options || '[]') : []);
   return texts.map((text, i) => ({
@@ -1335,7 +1353,7 @@ export function StagingReviewView() {
 
                         {/* STEM EDIT */}
                         {q.diagram_s3_key && (
-                          <img
+                          <ReviewImage
                             src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`}
                             alt="Question diagram preview"
                             className="max-h-60 max-w-full rounded border border-slate-200 bg-white object-contain p-2"
@@ -1404,7 +1422,7 @@ export function StagingReviewView() {
                                         </div>
                                       )}
                                       {opts[optIdx]?.image_s3_key && (
-                                        <img
+                                        <ReviewImage
                                           src={`${API_BASE}/api/v1/images/${encodeURIComponent(opts[optIdx].image_s3_key)}/raw`}
                                           alt={`Option ${optLetter} image preview`}
                                           className="max-h-48 max-w-full rounded border border-slate-200 bg-white object-contain p-1"
@@ -1492,7 +1510,7 @@ export function StagingReviewView() {
                         {/* DIAGRAM */}
                         {q.diagram_s3_key && (
                           <div className="p-2 border border-slate-200 rounded-lg max-w-md bg-white my-2">
-                            <img
+                            <ReviewImage
                               src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`}
                               alt="Question Diagram"
                               className="max-h-60 mx-auto rounded object-contain"
@@ -1648,7 +1666,7 @@ export function StagingReviewView() {
                                       <div className="grow">
                                         <MathSpan text={typeof opt === 'string' ? opt : (opt.text || '')} />
                                         {typeof opt === 'object' && opt?.image_s3_key && (
-                                          <img
+                                          <ReviewImage
                                             src={`${API_BASE}/api/v1/images/${encodeURIComponent(opt.image_s3_key)}/raw`}
                                             alt={`Option ${optLabel}`}
                                             className="max-h-24 w-auto rounded border border-slate-200 bg-white p-1 mt-1"
@@ -2128,7 +2146,7 @@ export function StagingReviewView() {
                     {/* DIAGRAM */}
                     {q.diagram_s3_key && (
                       <div className="p-2 border border-slate-200 rounded-lg max-w-md bg-white">
-                        <img 
+                        <ReviewImage
                           src={`${API_BASE}/api/v1/images/${encodeURIComponent(q.diagram_s3_key)}/raw`} 
                           alt="Question Diagram" 
                           className="max-h-60 mx-auto rounded object-contain"
@@ -2225,7 +2243,7 @@ export function StagingReviewView() {
                                   <div className="flex-1 break-words">
                                     {optText && <MathSpan text={optText} />}
                                     {typeof opt === 'object' && opt?.image_s3_key && (
-                                      <img
+                                      <ReviewImage
                                         src={`${API_BASE}/api/v1/images/${encodeURIComponent(opt.image_s3_key)}/raw`}
                                         alt={`Option ${optLabel}`}
                                         className="max-h-24 w-auto rounded border border-slate-200 bg-white p-1 mt-1"
