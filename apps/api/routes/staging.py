@@ -1101,3 +1101,71 @@ def list_verified_questions(
     }
 
 
+@router.post("/push-test-set-to-parity")
+def push_test_set_to_parity(x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
+    """Moves unpromoted curated Test set questions (*_set1_*) into staged_questions as APPROVED + parity MATCHED."""
+    reviewer = x_reviewer or "Gaurav"
+    with get_db_cursor() as cur:
+        cur.execute("""
+            SELECT question_uid, subject, unit_code, chapter_name, primary_topic_code,
+                   question_type, question_text_latex, options, correct_option, numerical_target,
+                   solution_text_latex, has_diagram, diagram_s3_key, source_pdf
+            FROM public.verified_questions
+            WHERE question_uid LIKE '%_set1_%'
+              AND question_uid NOT LIKE 'stg_%'
+            ORDER BY question_uid;
+        """)
+        rows = cur.fetchall()
+        if not rows:
+            return {"status": "ok", "pushed_count": 0, "message": "No unpromoted Test set questions to push."}
+
+        for idx, r in enumerate(rows, 1):
+            cur.execute("""
+                INSERT INTO public.staged_questions (
+                    staging_uid, source_pdf, page_number, subject, unit_code, chapter_name,
+                    primary_topic_code, topic_name, question_type, question_text_latex, options,
+                    correct_option, numerical_target, solution_text_latex, has_diagram, diagram_s3_key,
+                    guardrail_status, guardrail_notes, solver_status, solver_option, solver_reasoning,
+                    review_status, reviewed_at, reviewed_by, staged_by
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s::jsonb,
+                    %s, %s, %s, %s, %s,
+                    'PASSED', '[]'::jsonb, 'MATCHED', %s, 'Verified parity match (PrepFreeX curated set).',
+                    'APPROVED', NOW(), %s, %s
+                )
+                ON CONFLICT (staging_uid) DO UPDATE SET
+                    question_text_latex = EXCLUDED.question_text_latex,
+                    options = EXCLUDED.options,
+                    correct_option = EXCLUDED.correct_option,
+                    numerical_target = EXCLUDED.numerical_target,
+                    solution_text_latex = EXCLUDED.solution_text_latex,
+                    solver_status = 'MATCHED',
+                    solver_option = EXCLUDED.correct_option,
+                    guardrail_status = 'PASSED',
+                    review_status = 'APPROVED',
+                    reviewed_at = NOW(),
+                    reviewed_by = EXCLUDED.reviewed_by,
+                    staged_by = EXCLUDED.staged_by;
+            """, (
+                r["question_uid"], r["source_pdf"] or "PrepFreeX_Curated_Set", idx, r["subject"], r["unit_code"], r["chapter_name"],
+                r["primary_topic_code"], r["chapter_name"], r["question_type"], r["question_text_latex"],
+                json.dumps(r["options"]) if not isinstance(r["options"], str) else r["options"],
+                r["correct_option"], r["numerical_target"], r["solution_text_latex"],
+                r["has_diagram"], r["diagram_s3_key"], r["correct_option"], reviewer, reviewer
+            ))
+
+        cur.execute("""
+            DELETE FROM public.verified_questions
+            WHERE question_uid LIKE '%_set1_%'
+              AND question_uid NOT LIKE 'stg_%';
+        """)
+
+    return {
+        "status": "ok",
+        "pushed_count": len(rows),
+        "message": f"Pushed {len(rows)} questions to Parity Verified (APPROVED). Click 'Promote to live' in Staging Review."
+    }
+
+
+

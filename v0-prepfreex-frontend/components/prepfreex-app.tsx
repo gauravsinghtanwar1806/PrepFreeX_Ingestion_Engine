@@ -698,13 +698,35 @@ export default function PrepFreeXApp() {
     }
   };
 
+  const [pushingToParity, setPushingToParity] = useState(false);
+
+  const handlePushTestSetToParity = async () => {
+    if (testQuestions.length === 0) return;
+    setPushingToParity(true);
+    try {
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const res = await fetch(`${apiBase}/api/v1/staging/push-test-set-to-parity`, {
+        method: 'POST',
+        headers: { 'X-Reviewer': 'Gaurav' },
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      setTestQuestions([]);
+      setToast(data.message || `Pushed ${data.pushed_count} questions to Parity Verified!`);
+    } catch (err: any) {
+      setToast(err?.message || 'Failed to push questions to parity');
+    } finally {
+      setPushingToParity(false);
+    }
+  };
+
   useEffect(() => {
     if (view === 'Test') {
       setTestLoading(true);
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-      fetch(`${apiBase}/api/v1/staging/verified-questions?search=_set1_&limit=250`)
+      fetch(`${apiBase}/api/v1/staging/verified-questions?search=_set1_&limit=500`)
         .then(r => r.json())
-        .then(data => setTestQuestions((data.questions || []).slice().reverse()))
+        .then(data => setTestQuestions((data.questions || []).filter((q: any) => !String(q.question_uid || '').startsWith('stg_')).slice().reverse()))
         .catch(err => console.error('Failed to load Test questions:', err))
         .finally(() => setTestLoading(false));
     }
@@ -2859,9 +2881,17 @@ export default function PrepFreeXApp() {
         <div>
           <h2 className="text-lg font-bold text-slate-900">Test — Solutions & Curated Sets</h2>
           <p className="text-xs text-slate-500">
-            Showing {testQuestions.length} verified questions from <code>public.verified_questions</code> (<code>*_set1_*</code>)
+            Showing {testQuestions.length} unpromoted questions ready for review &amp; parity push
           </p>
         </div>
+        <button
+          type="button"
+          disabled={pushingToParity || testQuestions.length === 0}
+          onClick={handlePushTestSetToParity}
+          className="px-4 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
+        >
+          {pushingToParity ? 'Pushing to Parity...' : `Push All to Parity (${testQuestions.length})`}
+        </button>
       </div>
 
       {testLoading ? (
