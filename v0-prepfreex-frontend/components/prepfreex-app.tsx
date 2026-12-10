@@ -93,7 +93,7 @@ function parseMatchingQuestion(text: string): ParsedMatch | null {
   // Case 1: Pipe-separated format:
   // List-I (Header) | List-II (Header)
   // (A) Item 1 | (I) Item 2
-  const pipeMatch = text.match(/(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I[^\n\|]*)\|\s*(LIST\s*[-–—:]*\s*II[^\n]*)([\s\S]*)/i);
+  const pipeMatch = text.match(/(?:^|\n)\s*(LIST\s*[-–—:]*\s*I\b[^\n\|]*)\|\s*(LIST\s*[-–—:]*\s*II[^\n]*)([\s\S]*)/i);
   if (pipeMatch && pipeMatch.index !== undefined) {
     const intro = text.slice(0, pipeMatch.index).trim();
     const h1 = pipeMatch[1].trim();
@@ -118,10 +118,12 @@ function parseMatchingQuestion(text: string): ParsedMatch | null {
         if (m1 && m2) {
           itemsI.push({ label: m1[1].toUpperCase(), content: m1[2].trim() });
           itemsII.push({ label: m2[1].toUpperCase(), content: m2[2].trim() });
+          continue;
         }
       }
+      outroLines.push(lStr);
     }
-    if (itemsI.length > 0 && itemsII.length > 0) {
+    if (itemsI.length >= 2 && itemsII.length >= 2) {
       return {
         intro,
         titleI: h1,
@@ -134,7 +136,7 @@ function parseMatchingQuestion(text: string): ParsedMatch | null {
   }
 
   // Case 2: Stacked List-I and List-II format
-  const pattern = /(?:^|\n)\s*(?:Match\s+.*?[\n:]+)?\s*(LIST\s*[-–—:]*\s*I\b[^\n]*)([\s\S]*?)(LIST\s*[-–—:]*\s*II\b[^\n]*)([\s\S]*)/i;
+  const pattern = /(?:^|\n)\s*(LIST\s*[-–—:]*\s*I\b[^\n]*)([\s\S]*?)(LIST\s*[-–—:]*\s*II\b[^\n]*)([\s\S]*)/i;
   const m = text.match(pattern);
   if (!m || m.index === undefined) return null;
 
@@ -244,33 +246,23 @@ function QuestionBody({
   listII?: Array<{ item_id?: string; label: string; content: string }>;
   className?: string;
 }) {
-  // If structured listI and listII are already passed:
-  if (listI && listI.length > 0 && listII && listII.length > 0) {
-    return (
-      <div className={className}>
-        <div className="whitespace-pre-line leading-relaxed mb-2 font-medium text-slate-900"><MathText>{text}</MathText></div>
-        <MatchingTable listI={listI} listII={listII} />
-      </div>
-    );
-  }
-
-  // Parse dynamically from text if it's a match-the-list question
   const match = parseMatchingQuestion(text);
-  if (match) {
+  const structured = !!(listI?.length && listII?.length);
+  if (match || structured) {
     return (
       <div className={className}>
-        {match.intro && (
+        {(match?.intro ?? text) && (
           <p className="whitespace-pre-line leading-relaxed font-semibold text-slate-900 mb-2">
-            <MathText>{match.intro}</MathText>
+            <MathText>{match?.intro ?? text}</MathText>
           </p>
         )}
         <MatchingTable
-          listI={match.listI}
-          listII={match.listII}
-          titleI={match.titleI}
-          titleII={match.titleII}
+          listI={structured ? listI : match?.listI}
+          listII={structured ? listII : match?.listII}
+          titleI={match?.titleI}
+          titleII={match?.titleII}
         />
-        {match.outro && (
+        {match?.outro && (
           <p className="whitespace-pre-line leading-relaxed text-sm text-slate-600 mt-3 font-medium">
             <MathText>{match.outro}</MathText>
           </p>

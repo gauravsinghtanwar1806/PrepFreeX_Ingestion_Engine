@@ -1,0 +1,32 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const frontend = createRequire(path.resolve(__dirname, '../v0-prepfreex-frontend/package.json'));
+const React = frontend('react');
+const katex = frontend('katex');
+frontend('katex/contrib/mhchem');
+const source = fs.readFileSync(path.resolve(__dirname, '../v0-prepfreex-frontend/components/prepfreex-app.tsx'), 'utf8');
+const component = source.slice(source.indexOf('interface ParsedMatch'), source.indexOf('function Logo('));
+const compiled = frontend('typescript').transpileModule(component + '\nexports.QuestionBody = QuestionBody;', { compilerOptions: { jsx: frontend('typescript').JsxEmit.React } }).outputText;
+const scope = { React, useMemo: React.useMemo, katex, Sparkles: () => null, exports: {} };
+require('node:vm').runInNewContext(compiled, scope);
+const listI = [{label:'A',content:'Hydrazine and KOH'},{label:'B',content:'Ammoniacal silver nitrate'},{label:'C',content:'Sodium potassium tartrate'},{label:'D',content:'Zinc amalgam and HCl'}];
+const listII = [{label:'I',content:"Tollens test"},{label:'II',content:'Clemmensen Reduction'},{label:'III',content:'Wolff-Kishner Reduction'},{label:'IV',content:'Fehling test'}];
+const intro = 'Match the LIST-I with LIST-II';
+const outro = 'Choose the correct answer. Use the stated reaction conditions.';
+const pipe = intro+'\n\nList-I (Reagents) | List-II (Reactions)\n'+listI.map((a,i)=>`${a.label}. ${a.content} | ${listII[i].label}. ${listII[i].content}`).join('\n')+'\nKeep the medium alkaline.\n'+outro;
+const stacked = intro+'\nList-I (Reagents)\n'+listI.map(a=>`${a.label}. ${a.content}`).join('\n')+'\nList-II (Reactions)\n'+listII.map(a=>`${a.label}. ${a.content}`).join('\n')+'\n'+outro;
+const render = props => frontend('react-dom/server').renderToStaticMarkup(React.createElement(scope.exports.QuestionBody, props));
+for (const text of [pipe,stacked]) for (const structured of [false,true]) {
+  const html = render({text,...structured&&{listI,listII}});
+  for (const item of [...listI,...listII]) assert.equal(html.split(item.content).length-1,1,item.content+' must appear once');
+  assert.equal(html.split('matching-table-wrap').length-1,1);
+  assert.ok(html.includes(intro)); assert.ok(html.includes(outro));
+  assert.ok(!html.includes('katex-error'));
+  if (text===pipe) assert.ok(html.includes('Keep the medium alkaline.'));
+}
+const structuredOnly = render({text:intro,listI,listII});
+assert.ok(structuredOnly.includes(intro));assert.equal(structuredOnly.split('Hydrazine and KOH').length-1,1);
+assert.ok(!render({text:'An ordinary question remains unchanged.'}).includes('matching-table-wrap'));
+console.log('Matching-question rendering passed: no duplicate rows; prompts, conditions, and table preserved.');
