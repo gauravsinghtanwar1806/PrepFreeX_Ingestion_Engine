@@ -2,57 +2,25 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import Response
-import boto3
-from botocore.config import Config
-import cv2
-import numpy as np
+import anyio
+import mimetypes
 
 from apps.api.db import get_db_cursor
 from engines.shared.config import settings
 from engines.shared.storage import get_storage
 
 router = APIRouter(prefix="/api/v1/images", tags=["Secure Image Delivery"])
+_storage = get_storage()
+_image_slots = anyio.CapacityLimiter(4)
 
 
-def remove_diagram_watermark(image_bytes: bytes) -> bytes:
-    """
-    Removes faint, pastel, and gray watermarks (e.g. 'MARKS' overlay) from academic diagrams
-    while preserving 100% of black/dark ink lines, mathematical symbols, axes, and chemical bonds.
-    """
-    try:
-        nparr = np.frombuffer(image_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        if img is None:
-            return image_bytes
-
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        # Background/watermark whitening mask:
-        # Faint luminance (>= 180) or faint pastel where all channels exceed 175
-        mask = (gray >= 180) | ((img[:, :, 0] > 175) & (img[:, :, 1] > 175) & (img[:, :, 2] > 175))
-
-        cleaned = img.copy()
-        cleaned[mask] = [255, 255, 255]
-
-        success, encoded = cv2.imencode(".png", cleaned)
-        if success:
-            return encoded.tobytes()
-        return image_bytes
-    except Exception:
-        return image_bytes
+async def image_delivery_slot():
+    # Wait outside the sync worker pool so queued images cannot starve health checks.
+    async with _image_slots:
+        yield
 
 
-def get_s3_client():
-    return boto3.client(
-        "s3",
-        endpoint_url=settings.minio_endpoint,
-        aws_access_key_id=settings.minio_access_key,
-        aws_secret_access_key=settings.minio_secret_key,
-        config=Config(signature_version="s3v4"),
-        region_name="us-east-1",
-    )
-
-
-@router.get("/{asset_id:path}/access")
+@router.get("/{asset_id:path}/access", dependencies=[Depends(image_delivery_slot)])
 def get_image_access(asset_id: str):
     """Generates a secure, short-lived presigned URL for an approved canonical image asset."""
     with get_db_cursor() as cur:
@@ -83,13 +51,9 @@ def get_image_access(asset_id: str):
     if not asset:
         raise HTTPException(status_code=404, detail="Approved canonical image asset not found.")
 
-    s3 = get_s3_client()
+    bucket_name = settings.neon_storage_bucket if settings.object_storage_backend == "neon" else asset["bucket_name"]
     try:
-        presigned_url = s3.generate_presigned_url(
-            "get_object",
-            Params={"Bucket": asset["bucket_name"], "Key": asset["object_key"]},
-            ExpiresIn=3600  # 1 hour
-        )
+        presigned_url = _storage.get_url(bucket_name, asset["object_key"], expires_in=3600)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate access URL: {e}")
 
@@ -104,9 +68,9 @@ def get_image_access(asset_id: str):
     }
 
 
-@router.get("/{asset_id:path}/raw")
+@router.get("/{asset_id:path}/raw", dependencies=[Depends(image_delivery_slot)])
 def stream_image(asset_id: str):
-    """Directly streams image bytes from private MinIO storage without exposing MinIO credentials."""
+    """Serves stored diagram bytes without decoding or re-encoding their pixels."""
     with get_db_cursor() as cur:
         cur.execute("""
             SELECT id, object_key, bucket_name, detected_mime_type, lifecycle_status
@@ -163,9 +127,8 @@ def stream_image(asset_id: str):
     bucket_name = default_bucket if settings.object_storage_backend == "neon" else asset["bucket_name"]
 
     try:
-        storage = get_storage()
-        data = storage.get_object(bucket_name, asset["object_key"])
-        cleaned_data = remove_diagram_watermark(data)
-        return Response(cleaned_data, media_type="image/png", headers={"Cache-Control": "public, max-age=300"})
+        data = _storage.get_object(bucket_name, asset["object_key"])
+        media_type = mimetypes.guess_type(asset["object_key"])[0] or asset.get("detected_mime_type") or "image/png"
+        return Response(data, media_type=media_type, headers={"Cache-Control": "public, max-age=300"})
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Image could not be retrieved from storage: {e}")

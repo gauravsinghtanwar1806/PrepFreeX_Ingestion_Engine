@@ -7,6 +7,7 @@ import os
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any, BinaryIO, Iterator
 
 from pydantic import BaseModel, Field
@@ -225,29 +226,31 @@ class S3ObjectStorage(BaseObjectStorage):
         self.use_ssl = use_ssl
         self.addressing_style = addressing_style
         self._client = None
+        self._client_lock = Lock()
 
     def _get_client(self):
-        if self._client is None:
-            try:
-                import boto3
-                from botocore.config import Config
+        with self._client_lock:
+            if self._client is None:
+                try:
+                    import boto3
+                    from botocore.config import Config
 
-                config = Config(
-                    signature_version="s3v4",
-                    s3={"addressing_style": self.addressing_style},
-                    retries={"max_attempts": 3, "mode": "standard"},
-                )
-                self._client = boto3.client(
-                    "s3",
-                    endpoint_url=self.endpoint_url,
-                    aws_access_key_id=self.aws_access_key_id,
-                    aws_secret_access_key=self.aws_secret_access_key,
-                    region_name=self.region_name,
-                    use_ssl=self.use_ssl,
-                    config=config,
-                )
-            except ImportError:
-                raise RuntimeError("boto3 is required for S3ObjectStorage. Install via `pip install boto3`.")
+                    config = Config(
+                        signature_version="s3v4",
+                        s3={"addressing_style": self.addressing_style},
+                        retries={"max_attempts": 3, "mode": "standard"},
+                    )
+                    self._client = boto3.client(
+                        "s3",
+                        endpoint_url=self.endpoint_url,
+                        aws_access_key_id=self.aws_access_key_id,
+                        aws_secret_access_key=self.aws_secret_access_key,
+                        region_name=self.region_name,
+                        use_ssl=self.use_ssl,
+                        config=config,
+                    )
+                except ImportError:
+                    raise RuntimeError("boto3 is required for S3ObjectStorage. Install via `pip install boto3`.")
         return self._client
 
     def put_object(
@@ -292,14 +295,15 @@ class S3ObjectStorage(BaseObjectStorage):
     def get_object(self, bucket: str, key: str) -> bytes:
         client = self._get_client()
         resp = client.get_object(Bucket=bucket, Key=key)
-        return resp["Body"].read()
+        with resp["Body"] as body:
+            return body.read()
 
     def get_object_stream(self, bucket: str, key: str, chunk_size: int = 65536) -> Iterator[bytes]:
         client = self._get_client()
         resp = client.get_object(Bucket=bucket, Key=key)
-        stream = resp["Body"]
-        while chunk := stream.read(chunk_size):
-            yield chunk
+        with resp["Body"] as stream:
+            while chunk := stream.read(chunk_size):
+                yield chunk
 
     def exists(self, bucket: str, key: str) -> bool:
         client = self._get_client()
