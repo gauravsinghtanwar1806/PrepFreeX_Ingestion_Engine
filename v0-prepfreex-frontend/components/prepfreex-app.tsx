@@ -3069,34 +3069,64 @@ export default function PrepFreeXApp() {
                       <MathText>{q.question_text_latex}</MathText>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                      {opts.map((opt: any) => {
-                        const key = opt.key;
-                        const isCorrect = q.correct_option === key;
-                        const isPicked = chosen === key;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => setTestSelected(prev => ({ ...prev, [q.question_uid]: key }))}
-                            className={`text-left p-3 rounded-lg border text-xs flex items-start gap-2.5 cursor-pointer transition-colors ${
-                              isCorrect
-                                ? 'bg-emerald-50/70 border-emerald-300 text-slate-900'
-                                : isPicked
-                                ? 'bg-rose-50 border-rose-300 text-slate-900'
-                                : 'bg-slate-50/60 border-slate-200 hover:bg-slate-100 text-slate-800'
-                            }`}
-                          >
-                            <span className={`font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                              isCorrect ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-700'
-                            }`}>
-                              {key}
-                            </span>
-                            <span className="pt-0.5"><MathText>{opt.text}</MathText></span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {q.has_diagram && q.diagram_s3_key && (
+                      <div className="p-2 border border-slate-200 rounded-lg max-w-md bg-white">
+                        <img
+                          src={apiClient.getDiagramUrl(q.diagram_s3_key)}
+                          alt="Question Diagram"
+                          className="max-h-60 mx-auto rounded object-contain"
+                          onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                        />
+                      </div>
+                    )}
+
+                    {(q.question_type === 'NUMERICAL' || q.question_type === 'NUMERICAL_VALUE') ? (
+                      <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg text-xs flex items-center gap-2">
+                        <span className="font-bold text-emerald-900 uppercase">Numerical Target:</span>
+                        <span className="font-mono font-extrabold text-emerald-800 bg-white px-2.5 py-0.5 rounded border border-emerald-300">
+                          {q.numerical_target ?? 'N/A'}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {opts.map((opt: any) => {
+                          const key = opt.key;
+                          const isCorrect = q.correct_option === key;
+                          const isPicked = chosen === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setTestSelected(prev => ({ ...prev, [q.question_uid]: key }))}
+                              className={`text-left p-3 rounded-lg border text-xs flex items-start gap-2.5 cursor-pointer transition-colors ${
+                                isCorrect
+                                  ? 'bg-emerald-50/70 border-emerald-300 text-slate-900'
+                                  : isPicked
+                                  ? 'bg-rose-50 border-rose-300 text-slate-900'
+                                  : 'bg-slate-50/60 border-slate-200 hover:bg-slate-100 text-slate-800'
+                              }`}
+                            >
+                              <span className={`font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                isCorrect ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-300 text-slate-700'
+                              }`}>
+                                {key}
+                              </span>
+                              <div className="pt-0.5 space-y-1.5">
+                                {opt.text && <div><MathText>{opt.text}</MathText></div>}
+                                {opt.image_s3_key && (
+                                  <img
+                                    src={apiClient.getDiagramUrl(opt.image_s3_key)}
+                                    alt={`Option ${key}`}
+                                    className="max-h-36 rounded border border-slate-200 bg-white object-contain"
+                                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                                  />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {q.solution_text_latex && (
                       <div className="p-3.5 bg-indigo-50/50 border border-indigo-100 rounded-lg text-xs leading-relaxed text-slate-800">
