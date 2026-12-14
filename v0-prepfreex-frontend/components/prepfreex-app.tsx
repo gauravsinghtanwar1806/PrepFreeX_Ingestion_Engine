@@ -286,8 +286,16 @@ function MathText({ children, className = '' }: { children: any; className?: str
   const formattedText = useMemo(() => {
     if (!rawText || typeof rawText !== 'string') return '';
     let t = rawText.replace(/\\n(?![a-z])/g, '\n');
-    // Format multi-statement lists (Statements A-E) onto clean, readable separate lines
-    t = t.replace(/([:.]\s*|\s+)([A-E])\.\s+/g, '\n$2. ');
+    // Only continue sequential lettered lists with an explicit start, not material names in prose.
+    t = t.replace(/(^|:\s*|\n[ \t]*|\bStatements?\s+)([A-E])\.\s+([^\n]*)/g, (_, prefix, first, rest) => {
+      let next = first.charCodeAt(0) + 1;
+      const items = rest.replace(/[ \t]+([B-E])\.\s+/g, (item: string, label: string, offset: number) => {
+        if (label.charCodeAt(0) !== next || /\b(?:and|of)[ \t]*$/i.test(rest.slice(0, offset))) return item;
+        next++;
+        return `\n${label}. `;
+      });
+      return `${prefix.includes(':') ? prefix.trimEnd() + '\n' : prefix}${first}. ${items}`;
+    });
     // Format concluding instructions onto clean separate line
     t = t.replace(/(\s*)(Choose the correct answer[^\n]*)/i, '\n\n$2');
     return t.trim();
@@ -3074,8 +3082,9 @@ export default function PrepFreeXApp() {
                         <img
                           src={apiClient.getDiagramUrl(q.diagram_s3_key)}
                           alt="Question Diagram"
+                          loading="lazy"
                           className="max-h-60 mx-auto rounded object-contain"
-                          onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                          onError={(e) => { if (e.currentTarget.parentElement) e.currentTarget.parentElement.style.display = 'none'; }}
                         />
                       </div>
                     )}
@@ -3114,12 +3123,15 @@ export default function PrepFreeXApp() {
                               <div className="pt-0.5 space-y-1.5">
                                 {opt.text && <div><MathText>{opt.text}</MathText></div>}
                                 {opt.image_s3_key && (
-                                  <img
-                                    src={apiClient.getDiagramUrl(opt.image_s3_key)}
-                                    alt={`Option ${key}`}
-                                    className="max-h-36 rounded border border-slate-200 bg-white object-contain"
-                                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                                  />
+                                  <div>
+                                    <img
+                                      src={apiClient.getDiagramUrl(opt.image_s3_key)}
+                                      alt={`Option ${key}`}
+                                      loading="lazy"
+                                      className="max-h-36 rounded border border-slate-200 bg-white object-contain"
+                                      onError={(e) => { if (e.currentTarget.parentElement) e.currentTarget.parentElement.style.display = 'none'; }}
+                                    />
+                                  </div>
                                 )}
                               </div>
                             </button>
