@@ -1583,7 +1583,7 @@ export default function PrepFreeXApp() {
       </div>
       <div className="topbar-right">
         <a
-          href="http://127.0.0.1:8000/docs"
+          href={`${(process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')}/docs`}
           target="_blank"
           rel="noopener noreferrer"
           className="rest-api-btn"
