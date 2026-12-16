@@ -693,18 +693,26 @@ export default function PrepFreeXApp() {
 
   const [pushingToParity, setPushingToParity] = useState(false);
 
-  const handlePushTestSetToParity = async () => {
+  const handlePushTestSetToParity = async (limitCount?: number) => {
     if (testQuestions.length === 0) return;
     setPushingToParity(true);
     try {
       const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      const targetSlice = limitCount ? testQuestions.slice(0, limitCount) : testQuestions;
+      const targetUids = targetSlice.map(q => q.question_uid);
       const res = await fetch(`${apiBase}/api/v1/staging/push-test-set-to-parity`, {
         method: 'POST',
-        headers: { 'X-Reviewer': 'Gaurav' },
+        headers: { 'Content-Type': 'application/json', 'X-Reviewer': 'Gaurav' },
+        body: JSON.stringify(limitCount ? { question_uids: targetUids } : {}),
       });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      setTestQuestions([]);
+      if (limitCount) {
+        const pushedSet = new Set(targetUids);
+        setTestQuestions(prev => prev.filter(q => !pushedSet.has(q.question_uid)));
+      } else {
+        setTestQuestions([]);
+      }
       setToast(data.message || `Pushed ${data.pushed_count} questions to Parity Verified!`);
     } catch (err: any) {
       setToast(err?.message || 'Failed to push questions to parity');
@@ -2920,14 +2928,26 @@ export default function PrepFreeXApp() {
             Showing {testQuestions.length} unpromoted questions ready for review &amp; parity push
           </p>
         </div>
-        <button
-          type="button"
-          disabled={pushingToParity || testQuestions.length === 0}
-          onClick={handlePushTestSetToParity}
-          className="px-4 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
-        >
-          {pushingToParity ? 'Pushing to Parity...' : `Push All to Parity (${testQuestions.length})`}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {testQuestions.length > 150 && (
+            <button
+              type="button"
+              disabled={pushingToParity}
+              onClick={() => handlePushTestSetToParity(150)}
+              className="px-4 py-2 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
+            >
+              {pushingToParity ? 'Pushing...' : 'Push Top 150 to Parity'}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={pushingToParity || testQuestions.length === 0}
+            onClick={() => handlePushTestSetToParity()}
+            className="px-4 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50 shadow-xs transition-colors"
+          >
+            {pushingToParity ? 'Pushing to Parity...' : `Push All to Parity (${testQuestions.length})`}
+          </button>
+        </div>
       </div>
 
       {testLoading ? (

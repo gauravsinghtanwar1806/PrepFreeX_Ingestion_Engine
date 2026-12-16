@@ -1102,19 +1102,35 @@ def list_verified_questions(
 
 
 @router.post("/push-test-set-to-parity")
-def push_test_set_to_parity(x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
-    """Moves unpromoted curated Test set questions (*_set1_*) into staged_questions as APPROVED + parity MATCHED."""
+def push_test_set_to_parity(
+    req: Optional[dict] = Body(None),
+    x_reviewer: Optional[str] = Header(None, alias="X-Reviewer"),
+):
+    """Moves unpromoted curated Test set questions (*_set<N>_*) into staged_questions as APPROVED + parity MATCHED."""
     reviewer = x_reviewer or "Gaurav"
+    uids = (req or {}).get("question_uids") if isinstance(req, dict) else None
     with get_db_cursor() as cur:
-        cur.execute("""
-            SELECT question_uid, subject, unit_code, chapter_name, primary_topic_code,
-                   question_type, question_text_latex, options, correct_option, numerical_target,
-                   solution_text_latex, has_diagram, diagram_s3_key, source_pdf
-            FROM public.verified_questions
-            WHERE question_uid ~ '_set[0-9]+_'
-              AND question_uid NOT LIKE 'stg_%'
-            ORDER BY question_uid;
-        """)
+        if uids:
+            cur.execute("""
+                SELECT question_uid, subject, unit_code, chapter_name, primary_topic_code,
+                       question_type, question_text_latex, options, correct_option, numerical_target,
+                       solution_text_latex, has_diagram, diagram_s3_key, source_pdf
+                FROM public.verified_questions
+                WHERE question_uid = ANY(%s)
+                  AND question_uid ~ '_set[0-9]+_'
+                  AND question_uid NOT LIKE 'stg_%%'
+                ORDER BY question_uid;
+            """, (uids,))
+        else:
+            cur.execute("""
+                SELECT question_uid, subject, unit_code, chapter_name, primary_topic_code,
+                       question_type, question_text_latex, options, correct_option, numerical_target,
+                       solution_text_latex, has_diagram, diagram_s3_key, source_pdf
+                FROM public.verified_questions
+                WHERE question_uid ~ '_set[0-9]+_'
+                  AND question_uid NOT LIKE 'stg_%'
+                ORDER BY question_uid;
+            """)
         rows = cur.fetchall()
         if not rows:
             return {"status": "ok", "pushed_count": 0, "message": "No unpromoted Test set questions to push."}
@@ -1155,11 +1171,19 @@ def push_test_set_to_parity(x_reviewer: Optional[str] = Header(None, alias="X-Re
                 r["has_diagram"], r["diagram_s3_key"], r["correct_option"], reviewer, reviewer
             ))
 
-        cur.execute("""
-            DELETE FROM public.verified_questions
-            WHERE question_uid ~ '_set[0-9]+_'
-              AND question_uid NOT LIKE 'stg_%';
-        """)
+        if uids:
+            cur.execute("""
+                DELETE FROM public.verified_questions
+                WHERE question_uid = ANY(%s)
+                  AND question_uid ~ '_set[0-9]+_'
+                  AND question_uid NOT LIKE 'stg_%%';
+            """, ([r["question_uid"] for r in rows],))
+        else:
+            cur.execute("""
+                DELETE FROM public.verified_questions
+                WHERE question_uid ~ '_set[0-9]+_'
+                  AND question_uid NOT LIKE 'stg_%';
+            """)
 
     return {
         "status": "ok",
