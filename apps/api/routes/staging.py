@@ -11,6 +11,7 @@ from typing import Optional, Any, List
 from fastapi import APIRouter, HTTPException, Query, Body, Header
 from pydantic import BaseModel
 from apps.api.db import get_db_cursor
+from apps.api.services.shuffle_guard import check_shuffle_safety, normalize_difficulty
 from engines.ingestion.safe_ingestor import SafeIngestionPipeline
 from engines.ingestion.full_test_ingestor import FullTestIngestor
 
@@ -357,6 +358,17 @@ def edit_staged_question(question_id: int, req: dict = Body(...), x_reviewer: Op
         numerical_target = req.get("numerical_target", q["numerical_target"])
         solution = req.get("solution_text_latex", q["solution_text_latex"])
         review_status = req.get("review_status", q["review_status"])
+        difficulty_tier = q.get("difficulty_tier")
+        if "difficulty_tier" in req and req["difficulty_tier"] is not None:
+            try:
+                difficulty_tier = normalize_difficulty(req["difficulty_tier"])
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
+
+        if "solution_text_latex" in req and solution:
+            sg = check_shuffle_safety(solution)
+            if not sg.is_safe:
+                raise HTTPException(status_code=422, detail=sg.reason)
 
         opts_json = json.dumps(options) if isinstance(options, (list, dict)) else (options or "[]")
 
@@ -373,6 +385,7 @@ def edit_staged_question(question_id: int, req: dict = Body(...), x_reviewer: Op
                 correct_option = %s,
                 numerical_target = %s,
                 solution_text_latex = %s,
+                difficulty_tier = %s,
                 review_status = %s,
                 reviewed_by = COALESCE(%s, reviewed_by),
                 reviewed_at = NOW()
@@ -381,7 +394,7 @@ def edit_staged_question(question_id: int, req: dict = Body(...), x_reviewer: Op
         """, (
             subject, unit_code, chapter_name, primary_topic_code, topic_name,
             q_type, q_text, opts_json, correct_option, numerical_target,
-            solution, review_status, x_reviewer, question_id
+            solution, difficulty_tier, review_status, x_reviewer, question_id
         ))
         updated = cur.fetchone()
 
@@ -398,40 +411,50 @@ def claim_question(question_id: int, x_reviewer: Optional[str] = Header(None, al
         _claim_or_409(cur, question_id, x_reviewer or "Gaurav")
     return {"status": "SUCCESS", "claimed_by": x_reviewer or "Gaurav"}
 
+def _set_review_status_atomic(cur, question_id: int, new_status: str, reviewer: str | None):
+    """Claims (if unclaimed/expired) and updates review_status in a single DB round-trip."""
+    who = (reviewer or "").strip() or None
+    if who:
+        cur.execute("""
+            UPDATE public.staged_questions
+            SET review_status = %s,
+                reviewed_by = COALESCE(%s, reviewed_by),
+                reviewed_at = NOW(),
+                claimed_by = %s,
+                claimed_at = NOW()
+            WHERE id = %s
+              AND (claimed_by IS NULL OR claimed_by = %s OR claimed_at IS NULL OR claimed_at <= NOW() - INTERVAL '30 minutes')
+            RETURNING id;
+        """, (new_status, who, who, question_id, who))
+    else:
+        cur.execute("""
+            UPDATE public.staged_questions
+            SET review_status = %s,
+                reviewed_at = NOW()
+            WHERE id = %s
+            RETURNING id;
+        """, (new_status, question_id))
+    row = cur.fetchone()
+    if row:
+        return
+    cur.execute("SELECT claimed_by FROM public.staged_questions WHERE id = %s;", (question_id,))
+    existing = cur.fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Staged question not found")
+    raise HTTPException(status_code=409, detail=f"Question is currently claimed by {existing['claimed_by']}")
+
 @router.post("/questions/{question_id}/approve")
 def approve_question(question_id: int, x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
     """Marks a staged question as APPROVED for production."""
     with get_db_cursor() as cur:
-        _claim_or_409(cur, question_id, x_reviewer)
-        cur.execute("""
-            UPDATE public.staged_questions
-            SET review_status = 'APPROVED',
-                reviewed_by = COALESCE(%s, reviewed_by),
-                reviewed_at = NOW()
-            WHERE id = %s RETURNING id;
-        """, (x_reviewer, question_id))
-        row = cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Staged question not found")
-
+        _set_review_status_atomic(cur, question_id, "APPROVED", x_reviewer)
     return {"status": "SUCCESS", "message": f"Question {question_id} approved."}
 
 @router.post("/questions/{question_id}/reject")
 def reject_question(question_id: int, req: Optional[UpdateStatusRequest] = None, x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
     """Marks a staged question as REJECTED."""
     with get_db_cursor() as cur:
-        _claim_or_409(cur, question_id, x_reviewer)
-        cur.execute("""
-            UPDATE public.staged_questions
-            SET review_status = 'REJECTED',
-                reviewed_by = COALESCE(%s, reviewed_by),
-                reviewed_at = NOW()
-            WHERE id = %s RETURNING id;
-        """, (x_reviewer, question_id))
-        row = cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Staged question not found")
-
+        _set_review_status_atomic(cur, question_id, "REJECTED", x_reviewer)
     return {"status": "SUCCESS", "message": f"Question {question_id} rejected."}
 
 @router.post("/promote")
@@ -452,18 +475,26 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
 
         promoted_count = 0
         for r in approved_rows:
+            sg = check_shuffle_safety(r.get("solution_text_latex"))
+            if not sg.is_safe:
+                raise HTTPException(status_code=422, detail=f"Cannot promote {r['staging_uid']}: {sg.reason}")
+            try:
+                diff_tier = normalize_difficulty(r.get("difficulty_tier"), allow_unknown=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"Cannot promote {r['staging_uid']}: {exc}")
+
             raw_suid = str(r["staging_uid"]).replace("-", "")
             new_uid = f"stg_{raw_suid}"[:40]
             cur.execute("""
                 INSERT INTO public.completed_questions (
                     question_uid, subject, unit_code, chapter_name, primary_topic_code,
                     question_type, question_text_latex, options, correct_option, numerical_target,
-                    solution_text_latex, has_diagram, diagram_s3_key,
+                    solution_text_latex, has_diagram, diagram_s3_key, difficulty_tier,
                     assessment_status, academic_status, tags
                 ) VALUES (
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s,
-                    %s, %s, %s,
+                    %s, %s, %s, %s,
                     'ELIGIBLE', 'MODEL_REVIEWED',
                     jsonb_build_array('STAGED_PROMOTED', 'SOURCE_PDF: ' || %s)
                 )
@@ -474,6 +505,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                     solution_text_latex = EXCLUDED.solution_text_latex,
                     has_diagram = EXCLUDED.has_diagram,
                     diagram_s3_key = EXCLUDED.diagram_s3_key,
+                    difficulty_tier = EXCLUDED.difficulty_tier,
                     assessment_status = 'ELIGIBLE',
                     academic_status = 'MODEL_REVIEWED',
                     tags = EXCLUDED.tags;
@@ -481,7 +513,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                 new_uid, r["subject"], r["unit_code"], r["chapter_name"], r["primary_topic_code"],
                 r["question_type"], r["question_text_latex"], json.dumps(r["options"]) if isinstance(r["options"], list) else r["options"],
                 r["correct_option"], r["numerical_target"],
-                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"],
+                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], diff_tier,
                 r["source_pdf"]
             ))
 
@@ -498,7 +530,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s::jsonb,
                     %s, %s, 0.05, %s,
-                    COALESCE(%s, FALSE), %s, COALESCE(%s, 'MEDIUM'), %s,
+                    COALESCE(%s, FALSE), %s, %s, %s,
                     CASE WHEN %s = 'MATCHED' THEN 'BLIND_SOLVER_PARITY' ELSE 'HUMAN_CHECK' END,
                     TRUE,
                     CASE WHEN %s = 'MATCHED' THEN TRUE ELSE FALSE END,
@@ -513,6 +545,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                     solution_text_latex = EXCLUDED.solution_text_latex,
                     has_diagram = EXCLUDED.has_diagram,
                     diagram_s3_key = EXCLUDED.diagram_s3_key,
+                    difficulty_tier = EXCLUDED.difficulty_tier,
                     is_manually_verified = TRUE,
                     verified_by = COALESCE(EXCLUDED.verified_by, public.verified_questions.verified_by),
                     updated_at = NOW();
@@ -521,7 +554,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                 r.get("subtopic_title") or r["primary_topic_code"], r["question_type"], r["question_text_latex"],
                 json.dumps(r["options"]) if isinstance(r["options"], list) else (r["options"] or "[]"),
                 r["correct_option"], r["numerical_target"],
-                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], r.get("difficulty_tier"),
+                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], diff_tier,
                 r["source_pdf"], r.get("solver_status"), r.get("solver_status"),
                 r.get("reviewed_by") or x_reviewer or "Gaurav", r["source_pdf"]
             ))
@@ -771,8 +804,18 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
         updates.append("numerical_target = %s")
         params.append(req["numerical_target"])
     if req.get("solution_text_latex") is not None:
+        sg = check_shuffle_safety(req["solution_text_latex"])
+        if not sg.is_safe:
+            raise HTTPException(status_code=422, detail=sg.reason)
         updates.append("solution_text_latex = %s")
         params.append(req["solution_text_latex"])
+    if req.get("difficulty_tier") is not None:
+        try:
+            norm_diff = normalize_difficulty(req["difficulty_tier"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        updates.append("difficulty_tier = %s")
+        params.append(norm_diff)
     if req.get("subject") is not None:
         updates.append("subject = %s")
         params.append(str(req["subject"]).strip().upper())
@@ -810,6 +853,7 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
                 correct_option = COALESCE(%s, correct_option),
                 numerical_target = COALESCE(%s, numerical_target),
                 solution_text_latex = COALESCE(%s, solution_text_latex),
+                difficulty_tier = COALESCE(%s, difficulty_tier),
                 subject = COALESCE(%s, subject),
                 unit_code = COALESCE(%s, unit_code),
                 chapter_name = COALESCE(%s, chapter_name),
@@ -830,6 +874,7 @@ def edit_database_question(question_uid: str, req: dict = Body(...)):
             str(req["correct_option"]).strip().upper() if req.get("correct_option") is not None else None,
             req.get("numerical_target"),
             req.get("solution_text_latex"),
+            normalize_difficulty(req["difficulty_tier"]) if req.get("difficulty_tier") is not None else None,
             str(req["subject"]).strip().upper() if req.get("subject") is not None else None,
             str(req["unit_code"]).strip().upper() if req.get("unit_code") is not None else None,
             str(req["chapter_name"]).strip() if req.get("chapter_name") is not None else None,
@@ -1114,7 +1159,7 @@ def push_test_set_to_parity(
             cur.execute("""
                 SELECT question_uid, subject, unit_code, chapter_name, primary_topic_code,
                        question_type, question_text_latex, options, correct_option, numerical_target,
-                       solution_text_latex, has_diagram, diagram_s3_key, source_pdf
+                       solution_text_latex, has_diagram, diagram_s3_key, difficulty_tier, source_pdf
                 FROM public.verified_questions
                 WHERE question_uid = ANY(%s)
                   AND question_uid ~ '_set[0-9]+_'
@@ -1125,7 +1170,7 @@ def push_test_set_to_parity(
             cur.execute("""
                 SELECT question_uid, subject, unit_code, chapter_name, primary_topic_code,
                        question_type, question_text_latex, options, correct_option, numerical_target,
-                       solution_text_latex, has_diagram, diagram_s3_key, source_pdf
+                       solution_text_latex, has_diagram, diagram_s3_key, difficulty_tier, source_pdf
                 FROM public.verified_questions
                 WHERE question_uid ~ '_set[0-9]+_'
                   AND question_uid NOT LIKE 'stg_%'
@@ -1141,13 +1186,13 @@ def push_test_set_to_parity(
                     staging_uid, source_pdf, page_number, subject, unit_code, chapter_name,
                     primary_topic_code, topic_name, question_type, question_text_latex, options,
                     correct_option, numerical_target, solution_text_latex, has_diagram, diagram_s3_key,
-                    guardrail_status, guardrail_notes, solver_status, solver_option, solver_reasoning,
+                    difficulty_tier, guardrail_status, guardrail_notes, solver_status, solver_option, solver_reasoning,
                     review_status, reviewed_at, reviewed_by, staged_by
                 ) VALUES (
                     %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s::jsonb,
                     %s, %s, %s, %s, %s,
-                    'PASSED', '[]'::jsonb, 'MATCHED', %s, 'Verified parity match (PrepFreeX curated set).',
+                    %s, 'PASSED', '[]'::jsonb, 'MATCHED', %s, 'Verified parity match (PrepFreeX curated set).',
                     'APPROVED', NOW(), %s, %s
                 )
                 ON CONFLICT (staging_uid) DO UPDATE SET
@@ -1156,6 +1201,7 @@ def push_test_set_to_parity(
                     correct_option = EXCLUDED.correct_option,
                     numerical_target = EXCLUDED.numerical_target,
                     solution_text_latex = EXCLUDED.solution_text_latex,
+                    difficulty_tier = EXCLUDED.difficulty_tier,
                     solver_status = 'MATCHED',
                     solver_option = EXCLUDED.correct_option,
                     guardrail_status = 'PASSED',
@@ -1168,7 +1214,7 @@ def push_test_set_to_parity(
                 r["primary_topic_code"], r["chapter_name"], r["question_type"], r["question_text_latex"],
                 json.dumps(r["options"]) if not isinstance(r["options"], str) else r["options"],
                 r["correct_option"], r["numerical_target"], r["solution_text_latex"],
-                r["has_diagram"], r["diagram_s3_key"], r["correct_option"], reviewer, reviewer
+                r["has_diagram"], r["diagram_s3_key"], r.get("difficulty_tier") or "UNKNOWN", r["correct_option"], reviewer, reviewer
             ))
 
         if uids:

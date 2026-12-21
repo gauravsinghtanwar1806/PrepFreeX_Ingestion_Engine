@@ -186,6 +186,7 @@ function MathSpan({ text, className = '' }: { text: string; className?: string }
 export function StagingReviewView() {
   const [summary, setSummary] = useState<any>(null);
   const [questions, setQuestions] = useState<any[]>([]);
+  const [pendingReviewIds, setPendingReviewIds] = useState<Record<number, boolean>>({});
   const [reviewer, setReviewer] = useState<'Gaurav' | 'Abhinash'>('Gaurav');
   useEffect(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem('prepfreex_reviewer') : null;
@@ -700,45 +701,80 @@ export function StagingReviewView() {
     }
   }, [activeTab, vvSubject, vvMethod]);
 
-  const handleApprove = async (qid: number) => {
+  const applyReviewAction = async (qid: number, targetStatus: 'APPROVED' | 'REJECTED') => {
+    if (pendingReviewIds[qid]) return;
+    const prevQuestion = questions.find(q => q.id === qid);
+    const prevStatus = prevQuestion?.review_status;
+    const action = targetStatus === 'APPROVED' ? 'approve' : 'reject';
+    const statKeyMap: Record<string, string> = {
+      PENDING_REVIEW: 'pending_review',
+      APPROVED: 'approved',
+      REJECTED: 'rejected',
+    };
+
+    // Optimistic UI update so Approve/Reject feels instant
+    setPendingReviewIds(prev => ({ ...prev, [qid]: true }));
+    setQuestions(prev => prev.map(q => q.id === qid ? { ...q, review_status: targetStatus, reviewed_by: reviewer } : q));
+    if (prevStatus && prevStatus !== targetStatus) {
+      setSummary((prev: any) => {
+        if (!prev?.questions) return prev;
+        const nextQ = { ...prev.questions };
+        const fromKey = statKeyMap[prevStatus];
+        const toKey = statKeyMap[targetStatus];
+        if (fromKey) nextQ[fromKey] = Math.max(0, (nextQ[fromKey] || 0) - 1);
+        if (toKey) nextQ[toKey] = (nextQ[toKey] || 0) + 1;
+        return { ...prev, questions: nextQ };
+      });
+    }
+
+    const rollback = () => {
+      if (prevQuestion) {
+        setQuestions(prev => prev.map(q => q.id === qid ? prevQuestion : q));
+      }
+      if (prevStatus && prevStatus !== targetStatus) {
+        setSummary((prev: any) => {
+          if (!prev?.questions) return prev;
+          const nextQ = { ...prev.questions };
+          const fromKey = statKeyMap[prevStatus];
+          const toKey = statKeyMap[targetStatus];
+          if (fromKey) nextQ[fromKey] = (nextQ[fromKey] || 0) + 1;
+          if (toKey) nextQ[toKey] = Math.max(0, (nextQ[toKey] || 0) - 1);
+          return { ...prev, questions: nextQ };
+        });
+      }
+    };
+
     try {
-      const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}/approve`, {
+      const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}/${action}`, {
         method: 'POST',
         headers: { 'X-Reviewer': reviewer },
       });
       if (res.status === 409) {
-        const err = await res.json();
+        rollback();
+        const err = await res.json().catch(() => ({}));
         alert(err.detail || 'Claimed by another reviewer.');
         return;
       }
-      if (res.ok) {
-        setQuestions(prev => prev.map(q => q.id === qid ? { ...q, review_status: 'APPROVED', reviewed_by: reviewer } : q));
-        fetchData();
+      if (!res.ok) {
+        rollback();
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || `Failed to ${action} question.`);
       }
     } catch (err) {
+      rollback();
       console.error(err);
+    } finally {
+      setPendingReviewIds(prev => {
+        const next = { ...prev };
+        delete next[qid];
+        return next;
+      });
     }
   };
 
-  const handleReject = async (qid: number) => {
-    try {
-      const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}/reject`, {
-        method: 'POST',
-        headers: { 'X-Reviewer': reviewer },
-      });
-      if (res.status === 409) {
-        const err = await res.json();
-        alert(err.detail || 'Claimed by another reviewer.');
-        return;
-      }
-      if (res.ok) {
-        setQuestions(prev => prev.map(q => q.id === qid ? { ...q, review_status: 'REJECTED', reviewed_by: reviewer } : q));
-        fetchData();
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  const handleApprove = (qid: number) => applyReviewAction(qid, 'APPROVED');
+
+  const handleReject = (qid: number) => applyReviewAction(qid, 'REJECTED');
 
   const handleSelectAnswer = async (qid: number, optLabel: string) => {
     try {
@@ -1721,7 +1757,7 @@ export function StagingReviewView() {
                             <div className="flex items-center gap-2">
                               <button
                                 onClick={() => handleReject(q.id)}
-                                disabled={isRejected || isPromoted}
+                                disabled={isRejected || isPromoted || !!pendingReviewIds[q.id]}
                                 className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 disabled:opacity-40 transition-colors cursor-pointer"
                               >
                                 <X className="h-3.5 w-3.5" />
@@ -1729,7 +1765,7 @@ export function StagingReviewView() {
                               </button>
                               <button
                                 onClick={() => handleApprove(q.id)}
-                                disabled={isApproved || isPromoted}
+                                disabled={isApproved || isPromoted || !!pendingReviewIds[q.id]}
                                 className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-40 transition-colors cursor-pointer shadow-xs"
                               >
                                 <Check className="h-3.5 w-3.5" />

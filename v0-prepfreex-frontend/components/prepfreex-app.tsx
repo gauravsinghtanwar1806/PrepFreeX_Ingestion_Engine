@@ -9,21 +9,23 @@ import {
   Bookmark, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
   CircleHelp, Clock3, Compass, Ellipsis, Flame, FlaskConical, GraduationCap, Home,
   ImageIcon, Layers3, Menu, Minus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Play, Plus,
-  Search, Settings2, Sparkles, Target, Timer, X, Zap, Code2, ExternalLink
+  Search, Settings2, ShieldCheck, Sparkles, Target, Timer, X, Zap, Code2, ExternalLink
 } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { assessmentKinds, type AssessmentKind } from '@/lib/prepfreex-data';
 import { apiClient } from '@/lib/api-client';
 import { getDefaultChapters, getDefaultTopics } from '@/lib/jee-syllabus';
 import { StagingReviewView } from '@/components/staging-review';
+import { RewriteQueueView } from '@/components/rewrite-queue';
 
-type View = 'Dashboard' | 'Assessments' | 'Practice' | 'Image Test' | 'Staging Review' | 'Test' | 'Performance' | 'Test History' | 'Profile';
+type View = 'Dashboard' | 'Assessments' | 'Practice' | 'Image Test' | 'Staging Review' | 'Rewrite Queue' | 'Test' | 'Performance' | 'Test History' | 'Profile';
 const navItems: { name: View; icon: typeof Home }[] = [
   { name: 'Dashboard', icon: Home },
   { name: 'Assessments', icon: Compass },
   { name: 'Practice', icon: Target },
   { name: 'Image Test', icon: ImageIcon },
   { name: 'Staging Review', icon: Layers3 },
+  { name: 'Rewrite Queue', icon: ShieldCheck },
   { name: 'Test', icon: FlaskConical },
   { name: 'Performance', icon: BarChart3 },
   { name: 'Test History', icon: CalendarDays },
@@ -3181,6 +3183,7 @@ export default function PrepFreeXApp() {
   if (view === 'Practice') body = practicePage;
   if (view === 'Image Test') body = imageTestPage;
   if (view === 'Staging Review') body = <StagingReviewView />;
+  if (view === 'Rewrite Queue') body = <RewriteQueueView />;
   if (view === 'Test') body = testPage;
   if (view === 'Performance') body = examResults ? resultPage : analyticsPage;
   if (view === 'Test History') body = historyPage;
