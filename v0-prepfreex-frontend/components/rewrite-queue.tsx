@@ -149,6 +149,31 @@ export function RewriteQueueView() {
     }
   };
 
+  const handleApproveTop50 = async () => {
+    const batch = drafts.slice(0, 50);
+    if (batch.length === 0) return;
+    if (!window.confirm(`Approve and push ${batch.length} rewritten question(s) live to verified_questions & completed_questions?`)) {
+      return;
+    }
+    const uids = batch.map(d => d.question_uid);
+    setBusyMsg(`Approving ${uids.length} rewrites...`);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/rewrites/approve-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Reviewer': reviewer },
+        body: JSON.stringify({ question_uids: uids, limit: 50 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Batch approve failed');
+      const approvedSet = new Set<string>(data.approved_uids || uids);
+      setDrafts(prev => prev.filter(d => !approvedSet.has(d.question_uid)));
+      setBusyMsg(`Approved ${data.approved_count} rewritten question(s) live!`);
+      await loadSummaryAndChapters();
+    } catch (e: any) {
+      setBusyMsg(`Batch approve error: ${e?.message || 'Network error'}`);
+    }
+  };
+
   const handleAction = async (uid: string, action: 'approve' | 'reject') => {
     if (pendingIds[uid]) return;
     const prev = drafts;
@@ -309,6 +334,13 @@ export function RewriteQueueView() {
               className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-violet-600 text-white rounded-lg hover:bg-violet-700 cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5" /> Run Groq 2nd Check
+            </button>
+            <button
+              onClick={handleApproveTop50}
+              disabled={drafts.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
+            >
+              <Check className="h-3.5 w-3.5" /> Approve Top {Math.min(50, drafts.length) || 50}
             </button>
           </div>
         </div>

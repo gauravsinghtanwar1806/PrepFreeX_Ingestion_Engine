@@ -351,6 +351,83 @@ def run_groq_check(req: Optional[dict] = Body(None)):
     return {"checked": len(drafts), "matched": matched, "mismatch": mismatch, "errors": errors}
 
 
+@router.post("/approve-batch")
+def approve_rewrite_batch(req: Optional[dict] = Body(None), x_reviewer: Optional[str] = Header(None, alias="X-Reviewer")):
+    reviewer = (x_reviewer or "Gaurav").strip()
+    uids = (req or {}).get("question_uids") if isinstance(req, dict) else None
+    limit = min(int((req or {}).get("limit", 50)), 100) if isinstance(req, dict) else 50
+    with get_db_cursor() as cur:
+        if uids:
+            cur.execute("""
+                SELECT * FROM public.rewrite_drafts
+                WHERE review_status = 'PENDING_REVIEW'
+                  AND question_uid = ANY(%s)
+                ORDER BY id
+                FOR UPDATE
+            """, (uids[:limit],))
+        else:
+            cur.execute("""
+                SELECT * FROM public.rewrite_drafts
+                WHERE review_status = 'PENDING_REVIEW'
+                ORDER BY id
+                LIMIT %s
+                FOR UPDATE
+            """, (limit,))
+        drafts = cur.fetchall()
+        if not drafts:
+            return {"approved_count": 0, "approved_uids": []}
+
+        approved_uids = []
+        for d in drafts:
+            uid = d["question_uid"]
+            opts_json = json.dumps(d["new_options"]) if not isinstance(d["new_options"], str) else d["new_options"]
+            cur.execute("""
+                UPDATE public.verified_questions
+                SET question_text_latex = %s,
+                    options = %s::jsonb,
+                    correct_option = %s,
+                    numerical_target = %s,
+                    solution_text_latex = %s,
+                    has_diagram = %s,
+                    diagram_s3_key = %s,
+                    license_status = 'REWRITTEN_VERIFIED',
+                    rewritten_by = %s,
+                    rewritten_at = NOW(),
+                    updated_at = NOW()
+                WHERE question_uid = %s
+            """, (
+                d["new_question_text_latex"], opts_json, d["new_correct_option"],
+                d["new_numerical_target"], d["new_solution_text_latex"],
+                bool(d["new_has_diagram"]), d["new_diagram_s3_key"],
+                reviewer, uid,
+            ))
+            cur.execute("""
+                UPDATE public.completed_questions
+                SET question_text_latex = %s,
+                    options = %s::jsonb,
+                    correct_option = %s,
+                    numerical_target = %s,
+                    solution_text_latex = %s,
+                    has_diagram = %s,
+                    diagram_s3_key = %s,
+                    license_status = 'REWRITTEN_VERIFIED'
+                WHERE question_uid = %s
+            """, (
+                d["new_question_text_latex"], opts_json, d["new_correct_option"],
+                d["new_numerical_target"], d["new_solution_text_latex"],
+                bool(d["new_has_diagram"]), d["new_diagram_s3_key"],
+                uid,
+            ))
+            cur.execute("""
+                UPDATE public.rewrite_drafts
+                SET review_status = 'APPROVED', reviewed_at = NOW(), reviewed_by = %s
+                WHERE question_uid = %s
+            """, (reviewer, uid))
+            approved_uids.append(uid)
+
+    return {"approved_count": len(approved_uids), "approved_uids": approved_uids}
+
+
 @router.patch("/{question_uid}")
 def edit_rewrite_draft(question_uid: str, req: dict = Body(...)):
     with get_db_cursor() as cur:
