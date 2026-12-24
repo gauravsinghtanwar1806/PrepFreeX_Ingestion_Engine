@@ -29,9 +29,10 @@ _OPTION_POS_RE = re.compile(
 
 # Bare answer-letter declarations:
 # Matches: "Hence (C) is correct", "Only B is correct", "Answer is D", "correct option is A"
+# Keep case-sensitive for bare letters after "so/thus/therefore/hence" so math variables like "so $a = 2$" never false-positive.
 _ANSWER_IS_LETTER_RE = re.compile(
-    r"(?:\b(?:correct\s+(?:answer|option|choice)\s+(?:is|=)|hence\s+(?:answer\s+is\s+)?|therefore\s+|thus\s+|so\s+|only\s+|answer\s*(?:is|:|=)\s*))\(?\$?(?:\\text\{)?([A-D])\}?\$?\)?(?:\s+is\s+correct|\b(?=[\s.,;:!?]|$))",
-    re.IGNORECASE,
+    r"(?:(?i:\b(?:correct\s+(?:answer|option|choice)\s+(?:is|=)|answer\s*(?:is|:|=)\s*))\(?\$?(?:\\text\{)?([A-D])\}?\$?\)?(?=\b|[\s.,;:!?]|$)"
+    r"|(?i:\b(?:hence|therefore|thus|so|only)\s+)\(?\$?(?:\\text\{)?([A-D])\}?\$?\)?(?i:\s+is\s+correct))"
 )
 
 # Ambiguous positional answer references (flagged for contextual review):

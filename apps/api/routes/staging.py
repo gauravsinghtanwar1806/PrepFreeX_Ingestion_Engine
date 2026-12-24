@@ -474,14 +474,17 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
             return {"promoted_count": 0, "message": "No approved questions to promote."}
 
         promoted_count = 0
+        skipped_unsafe = []
         for r in approved_rows:
             sg = check_shuffle_safety(r.get("solution_text_latex"))
             if not sg.is_safe:
-                raise HTTPException(status_code=422, detail=f"Cannot promote {r['staging_uid']}: {sg.reason}")
+                skipped_unsafe.append({"id": r["id"], "staging_uid": r["staging_uid"], "reason": sg.reason})
+                continue
             try:
                 diff_tier = normalize_difficulty(r.get("difficulty_tier"), allow_unknown=True)
             except ValueError as exc:
-                raise HTTPException(status_code=422, detail=f"Cannot promote {r['staging_uid']}: {exc}")
+                skipped_unsafe.append({"id": r["id"], "staging_uid": r["staging_uid"], "reason": str(exc)})
+                continue
 
             raw_suid = str(r["staging_uid"]).replace("-", "")
             new_uid = f"stg_{raw_suid}"[:40]
@@ -570,7 +573,9 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
     return {
         "status": "SUCCESS",
         "promoted_count": promoted_count,
-        "message": f"Successfully promoted {promoted_count} verified questions into active student question bank!"
+        "skipped_count": len(skipped_unsafe),
+        "skipped": skipped_unsafe[:25],
+        "message": f"Promoted {promoted_count} questions to live!" + (f" Skipped {len(skipped_unsafe)} shuffle-unsafe row(s)." if skipped_unsafe else "")
     }
 
 @router.get("/database-taxonomy")

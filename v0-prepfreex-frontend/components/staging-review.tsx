@@ -809,8 +809,12 @@ export function StagingReviewView() {
       });
       if (res.ok) {
         const data = await res.json();
-        setPromoteMsg(data.message || `Promoted ${data.promoted_count} questions.`);
+        const extra = data.skipped_count ? ` (${data.skipped_count} skipped — check shuffle-unsafe solutions)` : '';
+        setPromoteMsg((data.message || `Promoted ${data.promoted_count} questions.`) + extra);
         fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setPromoteMsg(`Promote failed (${res.status}): ${err.detail || 'Server error'}`);
       }
     } catch (err) {
       setPromoteMsg('Failed to promote questions.');
