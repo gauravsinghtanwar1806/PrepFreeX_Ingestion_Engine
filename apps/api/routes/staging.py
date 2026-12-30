@@ -488,16 +488,26 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
 
             raw_suid = str(r["staging_uid"]).replace("-", "")
             new_uid = f"stg_{raw_suid}"[:40]
+            src_pdf = str(r.get("source_pdf") or "")
+            is_original_curated = (
+                new_uid.startswith(("stg_batch", "stg_pilot", "stg_prod"))
+                or src_pdf.startswith("PrepFreeX_")
+            )
+            lic_status = (
+                "ORIGINAL"
+                if is_original_curated
+                else ("NEEDS_REWRITE_WITH_IMAGE" if (r.get("has_diagram") or r.get("diagram_s3_key")) else "NEEDS_REWRITE")
+            )
             cur.execute("""
                 INSERT INTO public.completed_questions (
                     question_uid, subject, unit_code, chapter_name, primary_topic_code,
                     question_type, question_text_latex, options, correct_option, numerical_target,
-                    solution_text_latex, has_diagram, diagram_s3_key, difficulty_tier,
+                    solution_text_latex, has_diagram, diagram_s3_key, difficulty_tier, license_status,
                     assessment_status, academic_status, tags
                 ) VALUES (
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
                     'ELIGIBLE', 'MODEL_REVIEWED',
                     jsonb_build_array('STAGED_PROMOTED', 'SOURCE_PDF: ' || %s)
                 )
@@ -509,6 +519,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                     has_diagram = EXCLUDED.has_diagram,
                     diagram_s3_key = EXCLUDED.diagram_s3_key,
                     difficulty_tier = EXCLUDED.difficulty_tier,
+                    license_status = EXCLUDED.license_status,
                     assessment_status = 'ELIGIBLE',
                     academic_status = 'MODEL_REVIEWED',
                     tags = EXCLUDED.tags;
@@ -516,7 +527,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                 new_uid, r["subject"], r["unit_code"], r["chapter_name"], r["primary_topic_code"],
                 r["question_type"], r["question_text_latex"], json.dumps(r["options"]) if isinstance(r["options"], list) else r["options"],
                 r["correct_option"], r["numerical_target"],
-                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], diff_tier,
+                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], diff_tier, lic_status,
                 r["source_pdf"]
             ))
 
@@ -526,14 +537,14 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                     question_uid, subject, unit_code, chapter_name, primary_topic_code,
                     subtopic_title, question_type, question_text_latex, options,
                     correct_option, numerical_target, numerical_tolerance, solution_text_latex,
-                    has_diagram, diagram_s3_key, difficulty_tier, source_pdf,
+                    has_diagram, diagram_s3_key, difficulty_tier, license_status, source_pdf,
                     verification_method, is_manually_verified, is_blind_solver_verified,
                     verified_by, verified_at, tags
                 ) VALUES (
                     %s, %s, %s, %s, %s,
                     %s, %s, %s, %s::jsonb,
                     %s, %s, 0.05, %s,
-                    COALESCE(%s, FALSE), %s, %s, %s,
+                    COALESCE(%s, FALSE), %s, %s, %s, %s,
                     CASE WHEN %s = 'MATCHED' THEN 'BLIND_SOLVER_PARITY' ELSE 'HUMAN_CHECK' END,
                     TRUE,
                     CASE WHEN %s = 'MATCHED' THEN TRUE ELSE FALSE END,
@@ -549,6 +560,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                     has_diagram = EXCLUDED.has_diagram,
                     diagram_s3_key = EXCLUDED.diagram_s3_key,
                     difficulty_tier = EXCLUDED.difficulty_tier,
+                    license_status = EXCLUDED.license_status,
                     is_manually_verified = TRUE,
                     verified_by = COALESCE(EXCLUDED.verified_by, public.verified_questions.verified_by),
                     updated_at = NOW();
@@ -557,7 +569,7 @@ def promote_approved_to_production(x_reviewer: Optional[str] = Header(None, alia
                 r.get("subtopic_title") or r["primary_topic_code"], r["question_type"], r["question_text_latex"],
                 json.dumps(r["options"]) if isinstance(r["options"], list) else (r["options"] or "[]"),
                 r["correct_option"], r["numerical_target"],
-                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], diff_tier,
+                r["solution_text_latex"], r["has_diagram"], r["diagram_s3_key"], diff_tier, lic_status,
                 r["source_pdf"], r.get("solver_status"), r.get("solver_status"),
                 r.get("reviewed_by") or x_reviewer or "Gaurav", r["source_pdf"]
             ))
