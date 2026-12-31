@@ -187,6 +187,7 @@ export function StagingReviewView() {
   const [summary, setSummary] = useState<any>(null);
   const [questions, setQuestions] = useState<any[]>([]);
   const [pendingReviewIds, setPendingReviewIds] = useState<Record<number, boolean>>({});
+  const [focusedStagedId, setFocusedStagedId] = useState<number | null>(null);
   const [reviewer, setReviewer] = useState<'Gaurav' | 'Abhinash'>('Gaurav');
   useEffect(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem('prepfreex_reviewer') : null;
@@ -776,6 +777,70 @@ export function StagingReviewView() {
 
   const handleReject = (qid: number) => applyReviewAction(qid, 'REJECTED');
 
+  const scrollToStagedCard = (id: number) => {
+    setTimeout(() => {
+      const el = document.querySelector(`[data-staged-id="${id}"]`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 30);
+  };
+
+  useEffect(() => {
+    if (questions.length === 0) {
+      setFocusedStagedId(null);
+      return;
+    }
+    if (focusedStagedId !== null && questions.some(q => q.id === focusedStagedId)) return;
+    const firstPending = questions.find(q => q.review_status === 'PENDING_REVIEW') || questions[0];
+    setFocusedStagedId(firstPending.id);
+  }, [questions, focusedStagedId]);
+
+  useEffect(() => {
+    if (activeTab !== 'questions') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      if (questions.length === 0) return;
+
+      const key = e.key.toLowerCase();
+      if (!['a', 'r', 'd', 'e', 'j', 'k', 'arrowdown', 'arrowup'].includes(key)) return;
+
+      const idx = Math.max(0, questions.findIndex(q => q.id === focusedStagedId));
+      const cur = questions[idx];
+      if (!cur) return;
+
+      if (key === 'j' || key === 'arrowdown') {
+        e.preventDefault();
+        const next = questions[Math.min(questions.length - 1, idx + 1)];
+        if (next) { setFocusedStagedId(next.id); scrollToStagedCard(next.id); }
+      } else if (key === 'k' || key === 'arrowup') {
+        e.preventDefault();
+        const prev = questions[Math.max(0, idx - 1)];
+        if (prev) { setFocusedStagedId(prev.id); scrollToStagedCard(prev.id); }
+      } else if (key === 'e') {
+        e.preventDefault();
+        if (editingStagedId === cur.id) setEditingStagedId(null);
+        else handleStartStagedEdit(cur);
+      } else if (key === 'a') {
+        if (cur.review_status === 'APPROVED' || cur.review_status === 'PROMOTED' || pendingReviewIds[cur.id]) return;
+        e.preventDefault();
+        handleApprove(cur.id);
+        const next = questions[idx + 1];
+        if (next) { setFocusedStagedId(next.id); scrollToStagedCard(next.id); }
+      } else if (key === 'r' || key === 'd') {
+        if (cur.review_status === 'REJECTED' || cur.review_status === 'PROMOTED' || pendingReviewIds[cur.id]) return;
+        e.preventDefault();
+        handleReject(cur.id);
+        const next = questions[idx + 1];
+        if (next) { setFocusedStagedId(next.id); scrollToStagedCard(next.id); }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, questions, focusedStagedId, editingStagedId, pendingReviewIds, reviewer]);
+
   const handleSelectAnswer = async (qid: number, optLabel: string) => {
     try {
       const res = await fetch(`${API_BASE}/api/v1/staging/questions/${qid}/answer`, {
@@ -1219,6 +1284,14 @@ export function StagingReviewView() {
             </div>
           ) : (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-600 bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 py-1.5">
+                <span className="font-bold text-indigo-800">Keyboard Shortcuts:</span>
+                <span><kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">A</kbd> Approve</span>
+                <span><kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">R</kbd> / <kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">D</kbd> Reject</span>
+                <span><kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">E</kbd> Edit</span>
+                <span><kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">J</kbd>/<kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">↓</kbd> Next</span>
+                <span><kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">K</kbd>/<kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono text-[10px]">↑</kbd> Prev</span>
+              </div>
               {questions.map((q, idx) => {
                 const opts = Array.isArray(q.options) ? q.options : (typeof q.options === 'string' ? JSON.parse(q.options || '[]') : []);
                 const notes = Array.isArray(q.guardrail_notes) ? q.guardrail_notes : (typeof q.guardrail_notes === 'string' ? JSON.parse(q.guardrail_notes || '[]') : []);
@@ -1227,6 +1300,7 @@ export function StagingReviewView() {
                 const isRejected = q.review_status === 'REJECTED';
                 const isPromoted = q.review_status === 'PROMOTED';
                 const isEditingThis = editingStagedId === q.id;
+                const isFocused = focusedStagedId === q.id;
 
                 const sUpper = (q.subject || '').toUpperCase();
                 const isChem = sUpper.includes('CHEM');
@@ -1242,7 +1316,14 @@ export function StagingReviewView() {
                   : 'bg-indigo-50 text-indigo-700 border-indigo-200';
 
                 return (
-                  <div key={q.id} className="bg-white rounded-xl border border-slate-200 shadow-2xs p-5 transition-all hover:border-slate-300">
+                  <div
+                    key={q.id}
+                    data-staged-id={q.id}
+                    onClick={() => setFocusedStagedId(q.id)}
+                    className={`bg-white rounded-xl border shadow-2xs p-5 transition-all ${
+                      isFocused ? 'border-indigo-500 ring-2 ring-indigo-200' : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
                     {/* CARD HEADER */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 mb-3">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
